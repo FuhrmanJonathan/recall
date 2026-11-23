@@ -32,7 +32,6 @@ export default function Navbar() {
     try { await logout(); router.replace("/"); }
     catch { setLogoutError("Could not log out. Please try again."); }
     finally { setLoggingOut(false); }
-  
   }
 
   const linkClass = (href: string) =>
