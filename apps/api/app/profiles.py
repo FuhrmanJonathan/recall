@@ -3,7 +3,7 @@
 
 import re
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, File, UploadFile, Response
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
@@ -11,6 +11,9 @@ from sqlalchemy.orm import Session
 
 from app.deps import get_current_user, get_session
 from recall_db.models import Deck, Flashcard, User, UserProfile
+from uuid import uuid4
+from app.images import sniff, MAX_BYTES
+from recall_db.models import UserAvatar
 
 router = APIRouter(prefix="/api", tags=["profiles"])
 
@@ -279,3 +282,77 @@ def discover_decks(
         )
     return [DiscoverDeck(**dict(row._mapping)) for row in
             session.execute(stmt.order_by(Deck.created_at.desc(), Deck.id.desc()).limit(100))]
+@router.post("/me/avatar", response_model=ProfileResponse)
+def upload_avatar(
+    file: UploadFile = File(...),
+    session: Session = Depends(get_session),
+    user: User = Depends(get_current_user),
+):
+    data = file.file.read(MAX_BYTES + 1)
+
+    if len(data) > MAX_BYTES:
+        raise HTTPException(413, "Image must be under 5 MB.")
+
+    content_type = sniff(data)
+
+    if content_type is None:
+        raise HTTPException(422, "Use a PNG, JPG, or WEBP image.")
+
+    profile = get_or_create_profile(session, user)
+    avatar = session.get(UserAvatar, user.id)
+
+    if avatar is None:
+        avatar = UserAvatar(
+            user_id=user.id,
+            content_type=content_type,
+            data=data,
+        )
+        session.add(avatar)
+    else:
+        avatar.content_type = content_type
+        avatar.data = data
+
+    profile.avatar_url = (
+        f"/api/users/{user.id}/avatar?v={uuid4().hex}"
+    )
+
+    session.commit()
+
+    return build_profile_response(session, profile)
+
+
+@router.get("/users/{user_id}/avatar")
+def get_avatar(
+    user_id: int,
+    session: Session = Depends(get_session),
+):
+    avatar = session.get(UserAvatar, user_id)
+
+    if avatar is None:
+        raise HTTPException(404, "Avatar not found.")
+
+    return Response(
+        content=avatar.data,
+        media_type=avatar.content_type,
+        headers={
+            "X-Content-Type-Options": "nosniff",
+            "Cache-Control": "no-store",
+        },
+    )
+
+
+@router.delete("/me/avatar", response_model=ProfileResponse)
+def delete_avatar(
+    session: Session = Depends(get_session),
+    user: User = Depends(get_current_user),
+):
+    profile = get_or_create_profile(session, user)
+    avatar = session.get(UserAvatar, user.id)
+
+    if avatar is not None:
+        session.delete(avatar)
+
+    profile.avatar_url = None
+    session.commit()
+
+    return build_profile_response(session, profile)

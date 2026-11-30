@@ -362,3 +362,19 @@ class CardImage(TimestampMixin, Base):
     side: Mapped[str] = mapped_column(String(10), default="question")
     content_type: Mapped[str] = mapped_column(String(50))  # image/png, etc.
     data: Mapped[bytes] = mapped_column(LargeBinary, deferred=True)
+
+class UserAvatar(Base):
+    __tablename__ = "user_avatars"
+
+    user_id: Mapped[int] = mapped_column(
+        ForeignKey("user_profiles.user_id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+
+    content_type: Mapped[str] = mapped_column(
+        String(50), nullable=False
+    )
+
+    data: Mapped[bytes] = mapped_column(
+        LargeBinary, nullable=False
+    )

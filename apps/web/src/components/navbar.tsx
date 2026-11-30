@@ -27,6 +27,15 @@ export default function Navbar() {
   const [menuOpen, setMenuOpen] = useState(false);
   const [loggingOut, setLoggingOut] = useState(false);
   const [logoutError, setLogoutError] = useState("");
+  const [profileVersion, setProfileVersion] = useState(0);
+  useEffect(() => {
+    const refresh = () => setProfileVersion(v => v + 1);
+    window.addEventListener("profile-updated", refresh);
+    return () => {
+      window.removeEventListener("profile-updated", refresh);
+    };
+  }, []);
+
   const menuRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => { setLogoutError(""); setMenuOpen(false); }, [pathname]);
@@ -38,8 +47,7 @@ export default function Navbar() {
       .then(p => { if (!controller.signal.aborted) setProfile(p); })
       .catch(() => { if (!controller.signal.aborted) setProfile(null); });
     return () => controller.abort();
-  }, [user?.id, pathname]);
-  useEffect(() => {
+  }, [user?.id, pathname, profileVersion]);  useEffect(() => {
     if (!menuOpen) return;
     const closeOutside = (event: MouseEvent) => {
       if (menuRef.current && !menuRef.current.contains(event.target as Node)) setMenuOpen(false);

@@ -13,6 +13,7 @@ function MyProfile() {
   const [form, setForm] = useState<FormValues>({ username: "", display_name: "", bio: "" });
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [uploading, setUploading] = useState(false);
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
 
@@ -28,8 +29,67 @@ function MyProfile() {
     finally { setLoading(false); }
   }, []);
 
-  useEffect(() => { void load(); }, [load]);
+  useEffect(() => { void load(); }, [load]);async function uploadAvatar(file: File) {
+  setError("");
+  setMessage("");
+  setUploading(true);
 
+  try {
+    const formData = new FormData();
+    formData.append("file", file);
+
+    const response = await fetch("/api/me/avatar", {
+      method: "POST",
+      credentials: "include",
+      body: formData,
+    });
+
+    if (!response.ok) {
+      throw new Error(
+        await apiError(response, "Could not upload picture.")
+      );
+    }
+
+    setProfile(await response.json());
+    setMessage("Profile picture updated.");
+    window.dispatchEvent(new Event("profile-updated"));
+  } catch (err) {
+    setError(
+      err instanceof Error ? err.message : "Upload failed."
+    );
+  } finally {
+    setUploading(false);
+  }
+}
+
+async function removeAvatar() {
+  setError("");
+  setMessage("");
+  setUploading(true);
+
+  try {
+    const response = await fetch("/api/me/avatar", {
+      method: "DELETE",
+      credentials: "include",
+    });
+
+    if (!response.ok) {
+      throw new Error(
+        await apiError(response, "Could not remove picture.")
+      );
+    }
+
+    setProfile(await response.json());
+    setMessage("Profile picture removed.");
+    window.dispatchEvent(new Event("profile-updated"));
+  } catch (err) {
+    setError(
+      err instanceof Error ? err.message : "Removal failed."
+    );
+  } finally {
+    setUploading(false);
+  }
+}
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (saving) return;
@@ -58,6 +118,70 @@ function MyProfile() {
       {error && <div role="alert" className="mt-4 rounded-lg bg-red-50 p-3 text-sm text-red-700">{error} <button type="button" onClick={() => void load()} className="ml-2 underline">Retry</button></div>}
       {message && <p role="status" className="mt-4 text-sm text-green-700">{message}</p>}
       <form onSubmit={save} className="mt-6 max-w-xl space-y-5">
+        <div className="space-y-3">
+          <label className="block text-sm font-semibold">
+            Profile picture
+          </label>
+
+          <div className="flex flex-wrap items-center gap-4">
+            <div className="flex h-20 w-20 items-center justify-center overflow-hidden rounded-full bg-blue-100 text-xl font-semibold text-accent">
+              {profile?.avatar_url ? (
+                <img
+                  src={profile.avatar_url}
+                  alt="Profile picture"
+                  className="h-full w-full object-cover"
+                />
+              ) : (
+                (profile?.display_name || "U")
+                  .slice(0, 2)
+                  .toUpperCase()
+              )}
+            </div>
+
+            <div className="space-y-2">
+              <label
+                className={`inline-block rounded-lg border border-gray-300 px-4 py-2 text-sm font-semibold ${
+                  uploading
+                    ? "cursor-not-allowed opacity-50"
+                    : "cursor-pointer hover:bg-gray-50"
+                }`}
+              >
+                {uploading
+                  ? "Updating..."
+                  : profile?.avatar_url
+                    ? "Change picture"
+                    : "Upload picture"}
+
+                <input
+                  type="file"
+                  accept="image/png,image/jpeg,image/webp"
+                  disabled={uploading || saving || !profile}
+                  className="hidden"
+                  onChange={(e) => {
+                    const file = e.target.files?.[0];
+                    if (file) void uploadAvatar(file);
+                    e.target.value = "";
+                  }}
+                />
+              </label>
+
+              {profile?.avatar_url && (
+                <button
+                  type="button"
+                  disabled={uploading || saving}
+                  onClick={() => void removeAvatar()}
+                  className="block text-sm text-red-600 hover:underline"
+                >
+                  Remove picture
+                </button>
+              )}
+
+              <p className="text-xs text-gray-500">
+                PNG, JPG or WEBP. Maximum 5 MB.
+              </p>
+            </div>
+          </div>
+        </div>
         <div><label htmlFor="profile-username" className="mb-1 block text-sm font-semibold">Username</label>
           <input id="profile-username" required minLength={3} maxLength={30} pattern="[a-z0-9_]{3,30}" title="3–30 lowercase letters, numbers, or underscores" value={form.username} onChange={e => setForm(f => ({ ...f, username: e.target.value.toLowerCase() }))} className="w-full rounded-lg border border-gray-300 px-3 py-2" />
           <p className="mt-1 text-xs text-gray-600">3–30 lowercase letters, numbers, or underscores. Changing it changes your public profile URL.</p></div>
