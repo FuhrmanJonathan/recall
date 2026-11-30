@@ -7,7 +7,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from tests.test_auth import client, engine, signup  # noqa: F401
-from recall_db.models import CardLabel, Deck, Flashcard
+from recall_db.models import CardTag, Deck, Flashcard
 
 
 def upload(name="cards.csv", content=b"question,answer,tags\nQ,A,biology\n"):
@@ -66,7 +66,7 @@ def test_preview_and_import_valid_rows_with_tags(client, engine):
         cards = session.scalars(select(Flashcard).order_by(Flashcard.id)).all()
         assert deck.user_id == 1
         assert [card.question for card in cards] == ["What is ATP?", "Question with\na newline"]
-        assert session.scalars(select(CardLabel.name).where(CardLabel.flashcard_id == cards[0].id).order_by(CardLabel.name)).all() == ["biology", "exam"]
+        assert session.scalars(select(CardTag.name).where(CardTag.flashcard_id == cards[0].id).order_by(CardTag.name)).all() == ["biology", "exam"]
 
 
 def test_export_is_private_standard_csv_and_round_trips(client, engine):
@@ -80,9 +80,9 @@ def test_export_is_private_standard_csv_and_round_trips(client, engine):
         session.add(deck)
         session.flush()
         session.add_all([
-            CardLabel(flashcard_id=deck.flashcards[0].id, name="biology"),
-            CardLabel(flashcard_id=deck.flashcards[0].id, name="exam"),
-            CardLabel(flashcard_id=deck.flashcards[1].id, name="=unsafe tag"),
+            CardTag(flashcard_id=deck.flashcards[0].id, name="biology"),
+            CardTag(flashcard_id=deck.flashcards[0].id, name="exam"),
+            CardTag(flashcard_id=deck.flashcards[1].id, name="=unsafe tag"),
         ])
         session.commit()
         deck_id = deck.id
@@ -109,7 +109,7 @@ def test_export_is_private_standard_csv_and_round_trips(client, engine):
         ]
         second_card = round_trip.flashcards[1]
         assert session.scalars(
-            select(CardLabel.name).where(CardLabel.flashcard_id == second_card.id)
+            select(CardTag.name).where(CardTag.flashcard_id == second_card.id)
         ).all() == ["=unsafe tag"]
     client.post("/api/auth/logout")
     signup(client, {"email": "other@example.com", "password": "study-password"})

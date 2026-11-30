@@ -2,11 +2,10 @@
 
 import os
 import zlib
-from collections import Counter
 from pathlib import PurePath
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, Form, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, Form, HTTPException, Response, UploadFile
 from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator
 from sqlalchemy import func, select, update
@@ -38,9 +37,8 @@ from recall_db.models import COLORS, CardTag, Deck, DeckLabel, DeckSource, Flash
 
 router = APIRouter(prefix="/api")
 
-# "general" -> deck labels (broad topics). "specific" -> card tags (one concept per card).
-# Both come from app.autotag (HDBSCAN clusters named by the LLM).
-_MAX_DECK_LABELS = 3                          # auto-generated deck labels
+# Both tag modes put tags on CARDS (app.autotag: clusters named by the LLM).
+# "general" -> fewer, section-level tags; "specific" -> more, narrower concept tags.
 _MAX_ITEMS = 10                               # labels per deck / tags per card
 
 _SIZE_LIMITS = {
@@ -172,9 +170,10 @@ async def generate_flashcards(
     """Turn an uploaded file of class notes into a saved deck of flashcards.
 
     ``focus`` is optional free text (e.g. "DNA replication") telling the generator which
-    topic to put extra emphasis on. ``tag_mode`` is optional too: ``"general"`` gives the
-    deck up to 3 broad labels, ``"specific"`` groups similar cards and gives each group one
-    concept tag (a tag always covers at least 2 cards). Leave it out for neither.
+    topic to put extra emphasis on. ``tag_mode`` is optional too: ``"general"`` tags each
+    card with 1-2 section-level topics (about one tag per 10 cards), ``"specific"`` with
+    1-3 narrower concepts (about one tag per 5 cards). Either way a tag covers at least
+    3-4 cards once the deck is big enough. Leave it out for no tags.
     """
     filename = file.filename or ""
     kind = detect_source_kind(filename)
@@ -206,10 +205,10 @@ async def generate_flashcards(
     if not cards:
         raise HTTPException(status_code=422, detail="No flashcards could be generated.")
 
-    # Tagging runs after generation: cluster the cards, then name the clusters.
-    tags = await auto_tag(cards, mode) if mode else None
-
     deck_title = (title or PurePath(filename).stem or "Untitled deck").strip()[:200]
+    # Tagging runs after generation: cluster the cards, then name the clusters.
+    tags = await auto_tag(cards, mode, subject=deck_title) if mode else None
+
     source = _deck_source(kind, filename, data, text)
     deck = await run_in_threadpool(
         _save_deck, session, user, deck_title, cards, mode, tags, source
@@ -227,6 +226,21 @@ def get_deck(
     if deck is None or deck.user_id != user.id:
         raise HTTPException(status_code=404, detail="Deck not found.")
     return _deck_out(deck)
+
+
+@router.delete("/decks/{deck_id}", status_code=204)
+def delete_deck(
+    deck_id: int,
+    session: Session = Depends(get_session),
+    user: User = Depends(get_current_user),
+) -> Response:
+    """Delete a deck with all of its cards, tags, images, reviews and saved notes."""
+    deck = session.scalar(select(Deck).where(Deck.id == deck_id, Deck.user_id == user.id))
+    if deck is None:
+        raise HTTPException(status_code=404, detail="Deck not found.")
+    session.delete(deck)  # cards cascade in the ORM; reviews etc. cascade in the database
+    session.commit()
+    return Response(status_code=204)
 
 
 class DeckCardIn(BaseModel):
@@ -431,15 +445,12 @@ def _save_deck(
         preserve_question(flashcard)
 
     names = tags if tags is not None and len(tags) == len(cards) else [[] for _ in cards]
-    if tag_mode == "general":
-        # Broad topics become DECK labels: the biggest clusters first.
-        known = known_label_colors(session, user.id)
-        top = Counter(n for ns in names for n in ns).most_common(_MAX_DECK_LABELS)
-        deck.labels = [DeckLabel(name=n, color=known.get(n) or default_color(n)) for n, _ in top]
-    elif tag_mode == "specific":
-        # Cluster concepts become CARD tags, scoped to this deck.
+    if tag_mode in TAG_MODES:
+        # Auto-tags are CARD tags, scoped to this deck (shown in Study and the editor).
+        # They never become deck labels: a label on the deck applies to every card.
         for flashcard, ns in zip(flashcards, names):
-            flashcard.tags = [CardTag(name=n, color=default_color(n)) for n in ns[:_MAX_ITEMS]]
+            unique = list(dict.fromkeys(ns))[:_MAX_ITEMS]
+            flashcard.tags = [CardTag(name=n, color=default_color(n)) for n in unique]
 
     deck.flashcards.extend(flashcards)
     session.add(deck)

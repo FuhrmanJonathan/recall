@@ -455,7 +455,7 @@ def test_generated_blank_is_saved_on_the_card(client, engine, monkeypatch):
     assert blanks == {"What is mitosis?": "Cell division", "What is meiosis?": None}
 
 
-# --- auto-tagging (HDBSCAN clusters named by the LLM) --------------------------------
+# --- auto-tagging (clusters named by the LLM) ----------------------------------------
 
 
 MANY = [CardDraft(question=f"Q{i}?", answer="A") for i in range(4)]
@@ -468,8 +468,9 @@ def _generate_with(client, monkeypatch, tags, data=None):
         assert "tag_mode" not in kwargs  # generation itself no longer tags
         return MANY
 
-    async def fake_auto_tag(cards, mode):
+    async def fake_auto_tag(cards, mode, subject=None):
         seen["mode"] = mode
+        seen["subject"] = subject
         return tags
 
     monkeypatch.setattr(generate, "generate_cards_from_text", fake_text)
@@ -496,13 +497,16 @@ def test_generation_prompts_no_longer_ask_for_labels(monkeypatch):
     assert "labels" not in CardDraft.model_fields
 
 
-def test_general_clusters_become_deck_labels(client, engine, monkeypatch):
-    tags = [["cell biology"], ["cell biology"], ["genetics"], ["genetics"]]
+def test_general_clusters_become_card_tags_not_deck_labels(client, engine, monkeypatch):
+    tags = [["cell biology"], ["cell biology", "genetics"], ["genetics"], ["genetics"]]
     response, seen = _generate_with(client, monkeypatch, tags, data={"tag_mode": "general"})
     assert response.status_code == 201
-    assert seen == {"mode": "general"}
-    assert _saved(engine, DeckLabel) == ["cell biology", "genetics"]
-    assert _saved(engine, CardTag) == []
+    assert seen == {"mode": "general", "subject": "bio"}
+    assert _saved(engine, CardTag) == ["cell biology", "cell biology", "genetics", "genetics", "genetics"]
+    assert _saved(engine, DeckLabel) == []
+    cards = response.json()["flashcards"]
+    assert [[t["name"] for t in c["tags"]] for c in cards] == [
+        ["cell biology"], ["cell biology", "genetics"], ["genetics"], ["genetics"]]
 
 
 def test_specific_clusters_become_card_tags(client, engine, monkeypatch):

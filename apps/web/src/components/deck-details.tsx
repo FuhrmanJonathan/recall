@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { useEffect, useState } from "react";
+import { useRouter } from "next/navigation";
 import { RequireAuth } from "@/components/auth";
 import { Card, btnPrimary, btnSecondary } from "@/components/ui";
 import type { CardImage } from "@/components/card-image";
@@ -32,6 +33,22 @@ function Details({ deckId }: { deckId: string }) {
   const [savingSharing, setSavingSharing] = useState(false);
   const [sharingMessage, setSharingMessage] = useState("");
   const [sharingError, setSharingError] = useState("");
+  const router = useRouter();
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState("");
+
+  async function deleteDeck() {
+    setDeleting(true); setDeleteError("");
+    try {
+      const res = await fetch(`/api/decks/${encodeURIComponent(deckId)}`, { method: "DELETE", credentials: "include" });
+      if (!res.ok && res.status !== 404) throw new Error("Could not delete this deck. Please try again.");
+      router.push("/decks");
+    } catch (e) {
+      setDeleteError(e instanceof Error ? e.message : "Could not delete this deck.");
+      setDeleting(false);
+    }
+  }
 
   useEffect(() => {
     const controller = new AbortController();
@@ -216,6 +233,21 @@ function Details({ deckId }: { deckId: string }) {
         {sharingError}
       </p>
     )}
+  </Card>
+
+  <Card className="mt-6 p-6">
+    <h2 className="text-xl font-semibold">Delete deck</h2>
+    {!confirmDelete ? <>
+      <p className="mt-2 text-sm text-gray-600">Removes this deck, its cards, and their review history.</p>
+      <button onClick={() => { setConfirmDelete(true); setDeleteError(""); }} className="mt-4 rounded-xl border border-red-200 px-4 py-2.5 text-sm font-semibold text-red-700 hover:bg-red-50">Delete deck</button>
+    </> : <div role="alert" className="mt-3 rounded-xl border border-red-200 bg-red-50 p-4">
+      <p className="text-sm text-red-900">Delete “{deck.title}” and its {deck.flashcards.length} {deck.flashcards.length === 1 ? "card" : "cards"}? This can’t be undone.</p>
+      <div className="mt-3 flex flex-wrap gap-3">
+        <button disabled={deleting} onClick={() => void deleteDeck()} className="rounded-xl bg-red-700 px-4 py-2.5 text-sm font-semibold text-white hover:bg-red-800 disabled:opacity-60">{deleting ? "Deleting…" : "Yes, delete it"}</button>
+        <button disabled={deleting} onClick={() => setConfirmDelete(false)} className={btnSecondary}>Cancel</button>
+      </div>
+    </div>}
+    {deleteError && <p role="alert" className="mt-3 text-sm text-red-700">{deleteError}</p>}
   </Card>
 
     <div className="mb-5 mt-10 flex flex-wrap items-end justify-between gap-4">
