@@ -9,11 +9,9 @@ import { Wordmark } from "@/components/ui";
 import ThemeToggle from "@/components/theme-toggle";
 
 const appLinks = [
-  { href: "/dashboard", label: "Dashboard" },
   { href: "/decks", label: "My Decks" },
   { href: "/explore", label: "Explore" },
   { href: "/cards", label: "Study" },
-  { href: "/schedule", label: "Reminders" },
 ];
 
 type ProfileHeader = { username: string; display_name: string; avatar_url: string | null };
@@ -82,12 +80,12 @@ export default function Navbar() {
   return <header className="relative border-b border-gray-200/80 bg-white">
     <div className="mx-auto flex max-w-6xl flex-wrap items-center gap-3 px-4 py-4 sm:px-6">
       <Link href={user ? "/dashboard" : "/"} className="shrink-0"><Wordmark /></Link>
-      {!loading && user && <form onSubmit={handleSearch} role="search" className="order-3 w-full sm:order-none sm:min-w-32 sm:max-w-60 sm:flex-1">
+      {!loading && user && <form onSubmit={handleSearch} role="search" className="order-3 w-full sm:order-none sm:ml-auto sm:w-60">
         <input type="search" value={search} onChange={e => setSearch(e.target.value)}
           aria-label="Search flashcards" placeholder="Search flashcards"
           className="w-full rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm focus:border-blue-500 focus:outline-none" />
       </form>}
-      {!loading && <nav className="flex flex-1 flex-wrap items-center justify-end gap-1 text-sm sm:gap-2" aria-label="Main navigation">
+      {!loading && <nav className="flex flex-wrap items-center justify-end gap-1 text-sm sm:gap-2" aria-label="Main navigation">
         <ThemeToggle />
         {user ? <>
           {appLinks.map(link => <Link key={link.href} href={link.href} className={linkClass(link.href)}
@@ -104,8 +102,9 @@ export default function Navbar() {
                 <p className="truncate text-sm font-semibold">{profile?.display_name || "My account"}</p>
                 <p className="truncate text-xs text-gray-600">{profile ? `@${profile.username}` : user.email}</p>
               </div>
-              <Link role="menuitem" href="/profile" className="mt-1 block rounded-md px-3 py-2 text-sm hover:bg-gray-50">My profile</Link>
-              <button role="menuitem" type="button" onClick={() => void onLogout()} disabled={loggingOut}
+              <Link role="menuitem" href="/profile" onClick={() => setMenuOpen(false)} className="mt-1 block rounded-md px-3 py-2 text-sm hover:bg-gray-50">My profile</Link>
+              <Link role="menuitem" href="/dashboard" onClick={() => setMenuOpen(false)} className="block rounded-md px-3 py-2 text-sm hover:bg-gray-50">Dashboard</Link>
+              <Link role="menuitem" href="/schedule" onClick={() => setMenuOpen(false)} className="block rounded-md px-3 py-2 text-sm hover:bg-gray-50">Reminders</Link>              <button role="menuitem" type="button" onClick={() => void onLogout()} disabled={loggingOut}
                 className="w-full rounded-md px-3 py-2 text-left text-sm hover:bg-gray-50">{loggingOut ? "Logging out…" : "Log out"}</button>
             </div>}
           </div>
