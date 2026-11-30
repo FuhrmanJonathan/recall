@@ -1,5 +1,6 @@
 "use client";
 
+import DeckCommunity from "@/components/deck-community";
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
@@ -31,6 +32,7 @@ function Details({ deckId }: { deckId: string }) {
   const [subject, setSubject] = useState("");
   const [sharingLoading, setSharingLoading] = useState(true);
   const [savingSharing, setSavingSharing] = useState(false);
+  const [published, setPublished] = useState(false);
   const [sharingMessage, setSharingMessage] = useState("");
   const [sharingError, setSharingError] = useState("");
   const router = useRouter();
@@ -86,7 +88,7 @@ function Details({ deckId }: { deckId: string }) {
         const data = await response.json();
 
         if (!controller.signal.aborted) {
-          setIsPublic(data.is_public);
+          setIsPublic(data.is_public); setPublished(data.is_public);
           setDescription(data.description);
           setSubject(data.subject);
         }
@@ -136,6 +138,7 @@ function Details({ deckId }: { deckId: string }) {
         );
       }
 
+      setPublished(isPublic);
       setSharingMessage("Sharing settings saved!");
     } catch (e) {
       setSharingError(
@@ -158,7 +161,7 @@ function Details({ deckId }: { deckId: string }) {
     <div className="mt-6 rounded-2xl border border-blue-100 bg-feature p-6 sm:p-9">
       <div className="flex flex-wrap items-start justify-between gap-6">
         <div className="min-w-0 max-w-2xl"><h1 className="mt-3 break-words text-3xl font-semibold leading-tight tracking-tight sm:text-4xl">{deck.title}</h1><p className="mt-4 text-base text-gray-700">{deck.flashcards.length} flashcards {flagged > 0 && <><span className="mx-2 text-gray-500">·</span>{flagged} need checking</>}</p></div>
-        <div className="flex flex-wrap gap-3"><a href={`/api/csv/decks/${deck.id}/export`} className={btnSecondary}>Export CSV</a><Link href={`/decks/${deck.id}/edit`} className={btnSecondary}>Edit deck</Link>{deck.flashcards.length > 0 && <Link href={`/cards?deck=${deck.id}`} className={btnPrimary}>Study this deck →</Link>}</div>
+        <div className="flex flex-wrap gap-3"><Link href={`/decks?add_notes=${deck.id}`} className={btnSecondary}>Add notes to this deck</Link><a href={`/api/csv/decks/${deck.id}/export`} className={btnSecondary}>Export CSV</a><Link href={`/decks/${deck.id}/edit`} className={btnSecondary}>Edit deck</Link>{deck.flashcards.length > 0 && <Link href={`/cards?deck=${deck.id}`} className={btnPrimary}>Study this deck →</Link>}</div>
       </div>
     </div>
 
@@ -234,6 +237,8 @@ function Details({ deckId }: { deckId: string }) {
       </p>
     )}
   </Card>
+
+    {published && <Card className="mt-6 p-6"><DeckCommunity key={deck.id} deckId={deck.id} /></Card>}
 
   <Card className="mt-6 p-6">
     <h2 className="text-xl font-semibold">Delete deck</h2>

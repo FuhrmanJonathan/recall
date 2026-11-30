@@ -33,6 +33,13 @@ export function selectionParams(selection: StudySelection): URLSearchParams {
   return params;
 }
 
+// Study every deck in a group at once, using the same deck= links as a single deck.
+export function groupStudyHref(deckIds: number[]): string {
+  const params = new URLSearchParams();
+  [...new Set(deckIds)].slice(0, 50).forEach(id => params.append("deck", String(id)));
+  return `/cards?${params}`;
+}
+
 export function shuffled<T>(items: T[]): T[] {
   const result = [...items];
   for (let i = result.length - 1; i > 0; i--) {

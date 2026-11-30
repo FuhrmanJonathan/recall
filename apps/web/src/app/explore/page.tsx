@@ -5,10 +5,12 @@ import { useSearchParams, useRouter } from "next/navigation";
 import Link from "next/link";
 import { RequireAuth } from "@/components/auth";
 import { Card, btnPrimary } from "@/components/ui";
+import DeckCommunity from "@/components/deck-community";
 import { apiError } from "@/lib/profiles";
 
 type DiscoverDeck = {
   id: number; title: string; description: string; subject: string; card_count: number;
+  upvote_count: number; comment_count: number;
   creator_username: string | null; creator_display_name: string | null; creator_avatar_url: string | null;
 };
 type UserResult = {
@@ -26,6 +28,8 @@ function Explore() {
   const params = useSearchParams();
   const router = useRouter();
   const q = params.get("q") || "";
+  const sort = params.get("sort") === "upvotes" ? "upvotes" : "newest";
+  const selectedId = params.get("deck");
   const tab = params.get("tab") === "users" ? "users" : "decks";
   const [text, setText] = useState(q);
   const [decks, setDecks] = useState<DiscoverDeck[]>([]);
@@ -35,33 +39,42 @@ function Explore() {
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState(false);
+  const [listRevision, setListRevision] = useState(0);
 
   useEffect(() => { setText(q); }, [q]);
   useEffect(() => {
     const controller = new AbortController();
-    setError(""); setLoading(true); setSelected(null); setMessage("");
+    setError(""); setLoading(true); setMessage("");
     const url = tab === "users" ? "/api/discover/users" : "/api/discover/decks";
-    fetch(`${url}?q=${encodeURIComponent(q)}`, { signal: controller.signal, cache: "no-store" })
+    fetch(`${url}?q=${encodeURIComponent(q)}&sort=${sort}`, { signal: controller.signal, cache: "no-store" })
       .then(async r => { if (!r.ok) throw new Error(await apiError(r, "Could not load Explore results.")); return r.json(); })
       .then(data => { if (!controller.signal.aborted) { if (tab === "users") setUsers(data as UserResult[]); else setDecks(data as DiscoverDeck[]); } })
       .catch(e => { if (!controller.signal.aborted) setError(e instanceof Error ? e.message : "Could not search."); })
       .finally(() => { if (!controller.signal.aborted) setLoading(false); });
     return () => controller.abort();
-  }, [q, tab]);
+  }, [q, tab, sort, listRevision]);
 
   function navigate(nextTab: "decks" | "users", term = q) {
     const next = new URLSearchParams();
     if (term.trim()) next.set("q", term.trim());
     if (nextTab === "users") next.set("tab", "users");
+    if (sort !== "newest" && nextTab === "decks") next.set("sort", sort);
     router.push(`/explore${next.size ? `?${next.toString()}` : ""}`);
   }
-  async function preview(id: number) {
-    setError(""); setMessage(""); setSelected(null);
-    try {
-      const res = await fetch(`/api/public/decks/${id}`, { cache: "no-store" });
-      if (!res.ok) throw new Error(await apiError(res, "This deck is no longer public."));
-      setSelected(await res.json());
-    } catch (e) { setError(e instanceof Error ? e.message : "Could not preview deck."); }
+  useEffect(() => {
+    const controller = new AbortController();
+    setSelected(null); setMessage("");
+    if (!selectedId || tab !== "decks") return;
+    fetch(`/api/public/decks/${encodeURIComponent(selectedId)}`, { signal: controller.signal, cache: "no-store" })
+      .then(async response => { if (!response.ok) throw new Error(await apiError(response, "This deck is no longer public.")); return response.json(); })
+      .then(data => { if (!controller.signal.aborted) setSelected(data); })
+      .catch(e => { if (!controller.signal.aborted) setError(e instanceof Error ? e.message : "Could not preview deck."); });
+    return () => controller.abort();
+  }, [selectedId, tab]);
+  function preview(id: number) {
+    const next = new URLSearchParams(params.toString());
+    next.set("deck", String(id));
+    router.push(`/explore?${next}`);
   }
   async function copy() {
     if (!selected || busy) return;
@@ -91,6 +104,20 @@ function Explore() {
     </div>
     {error && <p role="alert" className="rounded-lg bg-red-50 p-3 text-sm text-red-700">{error}</p>}
     {message && <p role="status" className="rounded-lg bg-green-50 p-3 text-sm text-green-800">{message} <Link href="/decks" className="underline">View My Decks</Link></p>}
+    {tab === "decks" && <label className="flex items-center gap-3 text-sm font-medium">Sort decks<select aria-label="Sort decks" value={sort} onChange={event => {
+      const next = new URLSearchParams(params.toString()); next.set("sort", event.target.value);
+      router.push(`/explore?${next}`);
+    }} className="rounded-lg border border-gray-300 bg-white px-3 py-2"><option value="newest">Newest</option><option value="upvotes">Most upvoted</option></select></label>}
+    {selected && tab === "decks" && <Card className="space-y-4 p-5 sm:p-7">
+      <div className="flex items-start justify-between gap-3"><h2 className="break-words text-xl font-semibold">{selected.title}</h2><button type="button" onClick={() => { const next = new URLSearchParams(params.toString()); next.delete("deck"); router.push(`/explore?${next}`); }} className="shrink-0 text-sm text-gray-600 hover:underline">Close preview</button></div>
+      {selected.flashcards.slice(0, 5).map((c, i) => <div key={i} className="rounded-lg border border-gray-200 p-3 text-sm"><p className="font-semibold">{c.question}</p><p className="mt-1 text-gray-700">{c.answer}</p></div>)}
+      {selected.flashcards.length > 5 && <p className="text-xs text-gray-600">Showing 5 of {selected.flashcards.length} cards</p>}
+      <button onClick={() => void copy()} disabled={busy} className={btnPrimary}>{busy ? "Copying…" : "Copy to My Decks"}</button>
+      <DeckCommunity key={selected.id} deckId={selected.id} onStats={stats => {
+        setDecks(current => current.map(deck => deck.id === selected.id ? { ...deck, ...stats } : deck));
+        if (sort === "upvotes") setListRevision(value => value + 1);
+      }} />
+    </Card>}
     {loading ? <p role="status" className="text-sm text-gray-600">Searching…</p>
       : tab === "users" ? <>
         {users.length === 0 && <p className="text-sm text-gray-600">No users found.</p>}
@@ -113,13 +140,10 @@ function Explore() {
             {d.creator_username ? <Link href={`/users/${encodeURIComponent(d.creator_username)}`} className="break-all text-sm font-medium text-accent hover:underline">@{d.creator_username}</Link>
               : <span className="text-sm text-gray-500">Recall member</span>}
           </div>
-          <button type="button" className="mt-4 self-start text-sm font-semibold text-accent hover:underline" onClick={() => void preview(d.id)}>Preview cards →</button>
+          <div className="mt-4 flex items-center gap-4 text-sm text-gray-600"><span>↑ {d.upvote_count} {d.upvote_count === 1 ? "upvote" : "upvotes"}</span><button type="button" onClick={() => preview(d.id)} className="hover:text-accent hover:underline">{d.comment_count} {d.comment_count === 1 ? "comment" : "comments"}</button></div>
+          <button type="button" className="mt-4 self-start text-sm font-semibold text-accent hover:underline" onClick={() => preview(d.id)}>Cards & discussion →</button>
         </Card>)}</div>
-        {selected && <Card className="space-y-4 p-5"><h2 className="text-xl font-semibold">{selected.title}</h2>
-          {selected.flashcards.slice(0, 5).map((c, i) => <div key={i} className="rounded-lg border border-gray-200 p-3 text-sm"><p className="font-semibold">{c.question}</p><p className="mt-1 text-gray-700">{c.answer}</p></div>)}
-          {selected.flashcards.length > 5 && <p className="text-xs text-gray-600">Showing 5 of {selected.flashcards.length} cards</p>}
-          <button onClick={() => void copy()} disabled={busy} className={btnPrimary}>{busy ? "Copying…" : "Copy to My Decks"}</button>
-        </Card>}
+
       </>}
   </section>;
 }

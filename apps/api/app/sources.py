@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session, undefer
 
 from app.deps import get_current_user, get_session
 from app.source_match import best_passage, context, locate
-from recall_db.models import Deck, DeckSource, Flashcard, User
+from recall_db.models import Deck, DeckSource, LectureSource, Flashcard, User
 
 router = APIRouter(prefix="/api", tags=["sources"])
 
@@ -59,7 +59,8 @@ def card_source(
     user: User = Depends(get_current_user),
 ) -> CardSourceOut:
     card, deck = _owned_card(session, card_id, user)
-    source = session.scalar(select(DeckSource).where(DeckSource.deck_id == deck.id))
+    source = (session.get(LectureSource, card.lecture_source_id) if card.lecture_source_id
+              else session.scalar(select(DeckSource).where(DeckSource.deck_id == deck.id)))
     out = CardSourceOut(
         card_id=card.id, deck_id=deck.id, deck_title=deck.title,
         question=card.question, answer=card.answer,
@@ -80,7 +81,8 @@ def card_source(
         if span is not None:
             out.context = SourceContext(**context(source.text, *span))
     elif source.content_type:
-        out.file_url = f"/api/decks/{deck.id}/source/file"
+        out.file_url = (f"/api/flashcards/{card.id}/source/file" if card.lecture_source_id
+                        else f"/api/decks/{deck.id}/source/file")
     return out
 
 
@@ -97,6 +99,21 @@ def deck_source_file(
     )
     if source is None or not source.data or not source.content_type:
         raise HTTPException(404, "Original notes not found.")
+    return _source_file(source)
+
+
+@router.get("/flashcards/{card_id}/source/file")
+def card_source_file(
+    card_id: int, session: Session = Depends(get_session), user: User = Depends(get_current_user),
+) -> Response:
+    card, deck = _owned_card(session, card_id, user)
+    source = session.get(LectureSource, card.lecture_source_id) if card.lecture_source_id else deck.source
+    if source is None or not source.data or not source.content_type:
+        raise HTTPException(404, "Original notes not found.")
+    return _source_file(source)
+
+
+def _source_file(source: DeckSource | LectureSource) -> Response:
     safe_name = "".join(c for c in source.filename if c.isalnum() or c in " ._-") or "notes"
     return Response(
         content=source.data,

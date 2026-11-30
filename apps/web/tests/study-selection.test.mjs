@@ -25,3 +25,11 @@ test('unavailable explicit selections are not silently broadened to all cards', 
   assert.deepEqual(selection.deckIds, ['999']);
   assert.deepEqual(selection.tags, ['deleted-tag']);
 });
+
+test('a group study link opens every deck in the group as one session', async () => {
+  const { groupStudyHref } = await import('../src/lib/study-selection.ts');
+  const href = groupStudyHref([4, 9, 4]);
+  assert.equal(href, '/cards?deck=4&deck=9');
+  assert.deepEqual(selectionFromUrl(new URL(href, 'http://x').searchParams, { ...defaultSelection, tags: ['old'] }).deckIds, ['4', '9']);
+  assert.equal(new URL(groupStudyHref(Array.from({ length: 60 }, (_, i) => i + 1)), 'http://x').searchParams.getAll('deck').length, 50);
+});

@@ -113,6 +113,15 @@ class PasswordResetToken(Base):
     expires_at: Mapped[int] = mapped_column(index=True)
 
 
+class DeckGroup(TimestampMixin, Base):
+    __tablename__ = "deck_groups"
+    __table_args__ = (UniqueConstraint("user_id", "name"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    name: Mapped[str] = mapped_column(String(100))
+
+
 class Deck(TimestampMixin, Base):
     __tablename__ = "decks"
 
@@ -120,6 +129,7 @@ class Deck(TimestampMixin, Base):
     user_id: Mapped[int] = mapped_column(
         ForeignKey("users.id", ondelete="CASCADE"), index=True)
     title: Mapped[str] = mapped_column(String(200))
+    group_id: Mapped[int | None] = mapped_column(ForeignKey("deck_groups.id", ondelete="SET NULL"), nullable=True)
     is_public: Mapped[bool] = mapped_column(
         default=False, server_default="0", nullable=False
     )
@@ -157,6 +167,32 @@ class DeckSource(Base):
     data: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True, deferred=True)
 
 
+class LectureSource(Base):
+    """Additional lecture notes, kept separately so existing card sources stay intact."""
+    __tablename__ = "lecture_sources"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    deck_id: Mapped[int] = mapped_column(ForeignKey("decks.id", ondelete="CASCADE"), index=True)
+    kind: Mapped[str] = mapped_column(String(10))
+    filename: Mapped[str] = mapped_column(String(255), default="")
+    text: Mapped[str | None] = mapped_column(Text, nullable=True)
+    content_type: Mapped[str | None] = mapped_column(String(50), nullable=True)
+    data: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True, deferred=True)
+
+
+class DeckUpvote(TimestampMixin, Base):
+    __tablename__ = "deck_upvotes"
+    deck_id: Mapped[int] = mapped_column(ForeignKey("decks.id", ondelete="CASCADE"), primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+
+
+class DeckComment(TimestampMixin, Base):
+    __tablename__ = "deck_comments"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    deck_id: Mapped[int] = mapped_column(ForeignKey("decks.id", ondelete="CASCADE"), index=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    body: Mapped[str] = mapped_column(String(1000))
+
+
 class Flashcard(TimestampMixin, Base):
     __tablename__ = "flashcards"
 
@@ -170,6 +206,8 @@ class Flashcard(TimestampMixin, Base):
     # Key term hidden in the fill-in-the-blank quiz, picked when the card was generated.
     # Cards without a valid saved blank cannot be used in a quiz.
     cloze_blank: Mapped[str | None] = mapped_column(Text, nullable=True)
+    lecture_source_id: Mapped[int | None] = mapped_column(
+        ForeignKey("lecture_sources.id", ondelete="SET NULL"), nullable=True)
     # Word-for-word passage of the uploaded notes this card was generated from, so a
     # student who misses the card can jump back to it. None for hand-made/older cards.
     source_excerpt: Mapped[str | None] = mapped_column(Text, nullable=True)

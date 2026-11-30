@@ -22,6 +22,7 @@ from app.images import router as images_router
 from app.tagging import router as tagging_router
 from app.profiles import router as profiles_router
 from app.sources import router as sources_router
+from app.community import router as community_router
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
@@ -46,6 +47,7 @@ app.include_router(images_router)
 app.include_router(tagging_router)
 app.include_router(profiles_router)
 app.include_router(sources_router)
+app.include_router(community_router)
 
 class TextIn(BaseModel):
     text: str

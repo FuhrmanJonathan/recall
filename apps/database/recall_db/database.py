@@ -72,10 +72,12 @@ _ADDED_COLUMNS: dict[str, dict[str, str]] = {
         "needs_review": "BOOLEAN NOT NULL DEFAULT 0",
         "cloze_blank": "TEXT",
         "source_excerpt": "TEXT",
+        "lecture_source_id": "INTEGER REFERENCES lecture_sources(id) ON DELETE SET NULL",
         "source_page": "INTEGER",
     },
     "decks": {
         "version": "INTEGER NOT NULL DEFAULT 1",
+        "group_id": "INTEGER REFERENCES deck_groups(id) ON DELETE SET NULL",
         "is_public": "BOOLEAN NOT NULL DEFAULT 0",
         "description": "TEXT NOT NULL DEFAULT ''",
         "subject": "VARCHAR(100) NOT NULL DEFAULT ''",

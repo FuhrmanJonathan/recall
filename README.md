@@ -145,8 +145,30 @@ On **Study**, use **What do you want to study?** to search and select multiple d
 
 `GET /api/study/cards` accepts repeated `deck_ids` and `labels` parameters, alongside the existing singular `deck_id` and `label`. Decks must all belong to the signed-in user. Tag matches are deduplicated, so a card with several selected tags appears once.
 
+Copying a public deck preserves its tags, quiz questions, and **Needs checking** flags. The copy has independent cards and tags; the original owner's review history and scheduling are not copied.
+
+### Adding lectures and grouping decks
+
+Open a deck and choose **Add notes to this deck**, or choose an existing deck under **Where should the new cards go?** when generating from notes in My Decks. Upload one supported notes file at a time. The generated cards are appended, keeping the deck title, sharing settings, existing edits, and study history. Matching questions (ignoring case and whitespace) are skipped, and the result reports added and skipped counts. Appends are limited to 1,000 total cards and invalidate stale deck editors so an older save cannot remove new cards. AI failures leave the deck unchanged.
+
+On **My Decks**, create a group such as Biology. Each group is a folder section with its decks displayed inside; click its header to expand or collapse it. **Add a deck** inside a group opens creation with that group selected, for both manually written cards and decks generated from notes. Use a deck’s **Move to group** action to organize existing decks. Search finds group names as well as deck titles. Each deck belongs to one group or remains ungrouped. Groups are private to your account and do not change card tags or study schedules. Existing SQLite databases receive the optional group column at startup.
+
+`POST /api/flashcards/generate` accepts an optional owned `deck_id`; omitting it still creates a new deck. Responses include `added_count` and `skipped_count`. Groups use `GET/POST /api/deck-groups` and `PATCH /api/decks/{deck_id}/group` with `{group_id}` (or null to ungroup).
+
 ### Daily study goals
 
 The dashboard starts with a daily target of 20 cards in the browser’s time zone. **Edit goal** opens a compact dialog with a single target control (1–1,000 cards). Saving stores the target per account and detects the browser’s time zone automatically. The progress bar counts successfully saved due-card reviews; free practice, quizzes, and manually recorded activity do not count. Yogo celebrates once the target is reached, and progress resets at midnight in the saved time zone, including daylight-saving changes. Returning to the dashboard, focusing its tab, or leaving it open refreshes progress automatically.
 
 `GET /api/goals/daily?timezone=America/New_York` returns the saved target (or the default), today’s review count, and the next reset time. `PUT /api/goals/daily` accepts `{target, timezone}`. Startup adds the `daily_study_goals` table to existing databases without changing their data.
+
+### Upvotes and deck discussion
+
+Open **Cards & discussion** on an Explore result or a public profile to preview a shared deck, upvote it, and leave a question, correction, or study tip. Explore shows vote/comment counts and supports **Newest** and **Most upvoted** sorting. One vote is stored per account and deck; clicking again removes it. Comments show the author's public profile, never their email. Authors can delete their own comments, and deck owners can moderate comments from their deck page. Comments load 20 at a time; **Refresh** retrieves recent discussion.
+
+Only signed-in users can vote or comment. Unpublishing a deck hides its discussion from everyone except its owner and closes new comments/votes. Copies start with their own empty discussion and vote count. Copying also preserves deck labels, card tags/colors, quiz content, and images without copying review progress or private source notes.
+
+Community endpoints are `GET /api/decks/{id}/community`, idempotent `PUT/DELETE /api/decks/{id}/upvote`, and `GET/POST /api/decks/{id}/comments` with `DELETE /api/decks/{id}/comments/{comment_id}`. Discovery accepts `sort=newest|upvotes`. Startup creates the vote/comment tables automatically.
+
+During a due-card session, **Undo** (Ctrl+Z or Cmd+Z) takes back the most recent saved rating and restores its scheduling state and daily count. It remains available at session completion; only the latest review from the last hour can be undone.
+
+Additional lecture uploads keep separate source notes for their new cards, so looking up a card's source still opens the correct lecture. Existing cards keep their original notes.
