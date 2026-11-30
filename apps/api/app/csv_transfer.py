@@ -14,8 +14,9 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.deps import get_current_user, get_session
+from app.generate import default_color
 from app.study import normalize_label
-from recall_db.models import CardLabel, Deck, Flashcard, User
+from recall_db.models import CardTag, Deck, Flashcard, User
 
 router = APIRouter(prefix="/api/csv", tags=["csv"])
 
@@ -199,7 +200,7 @@ async def import_csv(
         cards.append((card, source))
     session.flush()
     session.add_all([
-        CardLabel(flashcard_id=card.id, name=tag)
+        CardTag(flashcard_id=card.id, name=tag, color=default_color(tag))
         for card, source in cards for tag in source.tags
     ])
     session.commit()
@@ -234,8 +235,8 @@ def export_csv(
     labels: dict[int, list[str]] = {card.id: [] for card in cards}
     if labels:
         for card_id, name in session.execute(
-            select(CardLabel.flashcard_id, CardLabel.name)
-            .where(CardLabel.flashcard_id.in_(labels)).order_by(CardLabel.name)
+            select(CardTag.flashcard_id, CardTag.name)
+            .where(CardTag.flashcard_id.in_(labels)).order_by(CardTag.name)
         ):
             labels[card_id].append(name)
 

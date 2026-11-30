@@ -69,8 +69,11 @@ Put `OPENAI_API_KEY=...` in that ignored file to enable AI note generation and
 quizzes. Photos of written notes (PNG/JPG/WEBP) are sent straight to the same
 OpenAI model, so no local OCR model is needed. Auto-tagging embeds each card
 (`OPENAI_EMBEDDING_MODEL`, default `text-embedding-3-small`), groups similar
-cards with HDBSCAN (scikit-learn), and then asks the model to name each group,
-so every tag covers at least two cards. For HTTPS deployment, set `SESSION_COOKIE_SECURE=true`. Adding the session table is automatic for
+cards (scikit-learn) into a number of groups that scales with deck size, and then
+asks the model to name each group and point out cards that also fit another group.
+Tags go on cards, never on the whole deck: "general" gives about one tag per 10
+cards (at most 2 per card), "specific" about one per 5 cards (at most 3 per card),
+and every tag covers at least 3-4 cards once a deck has 12+ cards. For HTTPS deployment, set `SESSION_COOKIE_SECURE=true`. Adding the session table is automatic for
 existing databases; future changes to existing table columns will need migrations.
 
 ### Google sign-in setup

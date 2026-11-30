@@ -241,7 +241,7 @@ class Review(TimestampMixin, Base):
 
 
 class CardLabel(Base):
-    """Legacy per-card labels. Still used by study.py until the Study page is migrated."""
+    """Legacy per-card labels. Unused: create_tables() moves any rows into card_tags."""
     __tablename__ = "card_labels"
     flashcard_id: Mapped[int] = mapped_column(
         ForeignKey("flashcards.id", ondelete="CASCADE"), primary_key=True

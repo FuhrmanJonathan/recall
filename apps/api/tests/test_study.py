@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 from app import reviews
 from app.security import COOKIE_NAME
 from recall_db.database import Base, create_database_engine, create_tables
-from recall_db.models import CardLabel, CardReviewState, Deck, Flashcard, Review, User
+from recall_db.models import CardLabel, CardReviewState, CardTag, Deck, Flashcard, Review, User
 from tests.test_reviews import START, setup  # shared isolated client + authentication fixture
 
 
@@ -36,7 +36,7 @@ def populate(engine, owner, other):
             session.add(CardReviewState(user_id=owner, flashcard_id=card.id,
                 repetitions=1, interval_days=1, ease_factor=2.5,
                 last_reviewed_at=START - timedelta(days=2), due_at=START + timedelta(seconds=delta)))
-        session.add(CardLabel(flashcard_id=outsider.id, name="private"))
+        session.add(CardTag(flashcard_id=outsider.id, name="private"))
         session.commit()
         return [card.id for card in cards], deck.id, outsider.id, foreign.id
 
@@ -94,7 +94,7 @@ def test_labels_normalize_persist_filter_and_clear(setup):
     assert put(client, card, []).status_code == 200
     assert client.get("/api/labels", headers=AUTH).json() == []
     with Session(engine) as session:
-        assert session.scalars(select(CardLabel)).all() == []
+        assert session.scalars(select(CardTag)).all() == []
 
 
 def test_auth_ownership_and_filters(setup):
@@ -155,11 +155,46 @@ def test_additive_schema_and_cascade(tmp_path):
         create_tables(engine); create_tables(engine)
         with Session(engine) as session:
             assert session.get(Flashcard, card_id).question == "Q"
-            session.add(CardLabel(flashcard_id=card_id, name="test")); session.commit()
+            session.add(CardTag(flashcard_id=card_id, name="test")); session.commit()
             session.delete(session.get(Flashcard, card_id)); session.commit()
-            assert session.scalars(select(CardLabel)).all() == []
+            assert session.scalars(select(CardTag)).all() == []
     finally:
         engine.dispose()
+
+
+def test_legacy_study_labels_move_into_card_tags_once(tmp_path):
+    engine = create_database_engine(f"sqlite:///{tmp_path / 'legacy.db'}")
+    try:
+        create_tables(engine)
+        with Session(engine) as session:
+            user = User(email="legacy@example.com", password_hash="placeholder")
+            card = Flashcard(deck=Deck(owner=user, title="Old"), question="Q", answer="A")
+            session.add(card); session.flush()
+            session.add_all([CardLabel(flashcard_id=card.id, name="exam", color="red"),
+                             CardLabel(flashcard_id=card.id, name="biology"),
+                             CardTag(flashcard_id=card.id, name="biology", color="green")])
+            session.commit(); card_id = card.id
+        create_tables(engine)
+        with Session(engine) as session:
+            assert session.scalars(select(CardLabel)).all() == []
+            tags = {t.name: t.color for t in session.scalars(select(CardTag).where(CardTag.flashcard_id == card_id))}
+            assert tags == {"biology": "green", "exam": "red"}
+            session.delete(session.get(CardTag, (card_id, "exam"))); session.commit()
+        create_tables(engine)  # a deleted tag never comes back
+        with Session(engine) as session:
+            assert [t.name for t in session.scalars(select(CardTag))] == ["biology"]
+    finally:
+        engine.dispose()
+
+
+def test_study_label_edits_bump_the_deck_version(setup):
+    client, engine, (_, _, card) = setup
+    with Session(engine) as session:
+        before = session.get(Flashcard, card).deck.version
+    assert put(client, card, ["biology"]).status_code == 200
+    with Session(engine) as session:
+        assert session.get(Flashcard, card).deck.version == before + 1
+        assert [t.name for t in session.get(Flashcard, card).tags] == ["biology"]
 
 
 def test_multiple_decks_and_tags_use_union_within_groups_and_intersection_between(setup):
@@ -172,7 +207,7 @@ def test_multiple_decks_and_tags_use_union_within_groups_and_intersection_betwee
         session.flush()
         for card, tags in [(first_card, ["midterm 2"]), (overdue, ["midterm 2", "biology"]),
                            (boundary, ["chapter 6"]), (future, ["midterm 2"]), (extra.id, ["midterm 2"])]:
-            session.add_all([CardLabel(flashcard_id=card, name=tag) for tag in tags])
+            session.add_all([CardTag(flashcard_id=card, name=tag) for tag in tags])
         session.commit()
     params = [("deck_ids", first_deck), ("deck_ids", second_deck),
               ("labels", "MIDTERM 2"), ("labels", "chapter 6"), ("labels", "midterm 2")]

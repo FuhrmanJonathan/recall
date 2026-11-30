@@ -31,11 +31,8 @@ GENERATION_CHUNK_CHARS = 8_000
 MAX_CONCURRENT_REQUESTS = 4
 
 # --- Auto-tagging (app/autotag.py) ---
-# Cards are embedded, clustered with HDBSCAN, and only then named by OPENAI_MODEL.
+# Cards are embedded, clustered (scikit-learn), and only then named by OPENAI_MODEL.
 OPENAI_EMBEDDING_MODEL = os.getenv("OPENAI_EMBEDDING_MODEL", "text-embedding-3-small")
-AUTOTAG_PCA_DIMS = 15          # embeddings are reduced to this many dimensions before clustering
-AUTOTAG_MIN_SAMPLES = 2        # HDBSCAN min_samples; lower = fewer cards left untagged
-AUTOTAG_NOISE_SIMILARITY = 0.5  # an unclustered card joins a cluster above this cosine similarity
 
 # --- Flashcard generation ---
 # Optional "what should this deck focus on?" text from the student.

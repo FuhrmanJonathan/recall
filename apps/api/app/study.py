@@ -1,4 +1,8 @@
-"""Read-only study queues and user-owned card labels. Practice never changes reviews."""
+"""Read-only study queues and per-card tags. Practice never changes reviews.
+
+The Study page calls a card's tags "labels". They are the same ``CardTag`` rows that
+generation, CSV import and the deck editor write, so a tag shows up everywhere.
+"""
 
 from datetime import datetime, timedelta
 from typing import Literal
@@ -6,14 +10,14 @@ import unicodedata
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from pydantic import BaseModel, ConfigDict, Field, field_validator
-from sqlalchemy import and_, case, delete, func, or_, select
+from sqlalchemy import and_, case, delete, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app import reviews
 from app.deps import get_current_user, get_session
 from app.quiz_questions import question_data
-from recall_db.models import COLORS, CardImage, CardLabel, CardReviewState, Deck, Flashcard, Review, User  # NEW: CardImage
+from recall_db.models import COLORS, CardImage, CardReviewState, CardTag, Deck, Flashcard, Review, User
 
 router = APIRouter(prefix="/api", tags=["study"])
 
@@ -91,15 +95,15 @@ def list_labels(
 ):
     response.headers["Cache-Control"] = "no-store"
     if colors:
-        rows = session.execute(select(CardLabel.name, CardLabel.color).join(Flashcard).join(Deck)
-            .where(Deck.user_id == user.id).order_by(CardLabel.name, CardLabel.flashcard_id)).all()
+        rows = session.execute(select(CardTag.name, CardTag.color).join(Flashcard).join(Deck)
+            .where(Deck.user_id == user.id).order_by(CardTag.name, CardTag.flashcard_id)).all()
         unique = {}
         for name, color in rows:
             unique.setdefault(name, ColoredLabel(name=name, color=color))
         return list(unique.values())
     return session.scalars(
-        select(CardLabel.name).join(Flashcard).join(Deck)
-        .where(Deck.user_id == user.id).distinct().order_by(CardLabel.name)
+        select(CardTag.name).join(Flashcard).join(Deck)
+        .where(Deck.user_id == user.id).distinct().order_by(CardTag.name)
     ).all()
 
 
@@ -114,11 +118,19 @@ def set_labels(
     ))
     if card is None:
         raise HTTPException(404, "Flashcard not found.")
+    # Plain-string labels keep the color this tag already has elsewhere in the deck.
+    deck_colors = dict(session.execute(
+        select(CardTag.name, func.min(CardTag.color)).join(Flashcard)
+        .where(Flashcard.deck_id == card.deck_id).group_by(CardTag.name)
+    ).all())
     try:
-        session.execute(delete(CardLabel).where(CardLabel.flashcard_id == card.id))
-        session.add_all([CardLabel(flashcard_id=card.id,
+        session.execute(delete(CardTag).where(CardTag.flashcard_id == card.id))
+        session.add_all([CardTag(flashcard_id=card.id,
             name=label if isinstance(label, str) else label.name,
-            color="blue" if isinstance(label, str) else label.color) for label in body.labels])
+            color=deck_colors.get(label, "blue") if isinstance(label, str) else label.color)
+            for label in body.labels])
+        # Tags are part of the deck: make open deck editors reload instead of overwriting.
+        session.execute(update(Deck).where(Deck.id == card.deck_id).values(version=Deck.version + 1))
         session.commit()
     except IntegrityError as exc:
         session.rollback()
@@ -163,8 +175,8 @@ def study_cards(
     if selected_decks:
         statement = statement.where(Deck.id.in_(selected_decks))
     if selected_labels:
-        statement = statement.where(select(CardLabel.flashcard_id).where(
-            CardLabel.flashcard_id == Flashcard.id, CardLabel.name.in_(selected_labels)
+        statement = statement.where(select(CardTag.flashcard_id).where(
+            CardTag.flashcard_id == Flashcard.id, CardTag.name.in_(selected_labels)
         ).exists())
     if mode == "due":
         statement = statement.where(or_(
@@ -189,8 +201,8 @@ def study_cards(
     ids = [card.id for card, _, _ in rows]
     labels_by_card: dict[int, list[str]] = {card_id: [] for card_id in ids}
     if ids:
-        for card_id, name in session.execute(select(CardLabel.flashcard_id, CardLabel.name)
-                .where(CardLabel.flashcard_id.in_(ids)).order_by(CardLabel.name)):
+        for card_id, name in session.execute(select(CardTag.flashcard_id, CardTag.name)
+                .where(CardTag.flashcard_id.in_(ids)).order_by(CardTag.name)):
             labels_by_card[card_id].append(name)
     # image ids and sides for these cards, load bytes
     images_by_card: dict[int, list[StudyImage]] = {card_id: [] for card_id in ids}

@@ -4,7 +4,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from tests.test_auth import client, engine, signup  # noqa: F401
-from recall_db.models import CardLabel, CardReviewState, Deck, Flashcard, Review
+from recall_db.models import CardTag, CardReviewState, Deck, Flashcard, Review
 
 
 def seed(client, engine):
@@ -18,7 +18,7 @@ def seed(client, engine):
         deck_id = deck.id
         ids = [card.id for card in deck.flashcards]
         for card_id in ids:
-            session.add(CardLabel(flashcard_id=card_id, name='biology'))
+            session.add(CardTag(flashcard_id=card_id, name='biology', color='blue'))
             session.add(Review(flashcard_id=card_id, user_id=user['id'], rating='Good'))
             session.add(CardReviewState(flashcard_id=card_id, user_id=user['id'], repetitions=2, interval_days=6))
         session.commit()
@@ -28,7 +28,8 @@ def seed(client, engine):
 def test_save_add_delete_persist_and_preserve_retained_study_data(client, engine):
     deck_id, ids = seed(client, engine)
     body = {'title': '  Cells  ', 'version': 1, 'flashcards': [
-        {'id': ids[0], 'question': ' What is mitosis? ', 'answer': ' Cell division. ', 'needs_review': False},
+        {'id': ids[0], 'question': ' What is mitosis? ', 'answer': ' Cell division. ', 'needs_review': False,
+         'tags': [{'name': 'biology', 'color': 'blue'}]},
         {'question': 'What is DNA?', 'answer': 'Genetic material.', 'needs_review': True},
     ]}
     response = client.put(f'/api/decks/{deck_id}', json=body)
@@ -36,7 +37,8 @@ def test_save_add_delete_persist_and_preserve_retained_study_data(client, engine
     saved = response.json()
     assert saved['title'] == 'Cells'
     assert len(saved['flashcards']) == 2
-    assert saved['flashcards'][0] == {'id': ids[0], 'question': 'What is mitosis?', 'answer': 'Cell division.', 'needs_review': False}
+    assert saved['flashcards'][0] == {'id': ids[0], 'question': 'What is mitosis?', 'answer': 'Cell division.', 'needs_review': False,
+                                      'tags': [{'name': 'biology', 'color': 'blue'}], 'images': []}
     assert saved['flashcards'][1]['needs_review'] is True
     assert client.get(f'/api/decks/{deck_id}').json() == saved
     assert client.get('/api/decks').json()[0]['card_count'] == 2
@@ -44,8 +46,8 @@ def test_save_add_delete_persist_and_preserve_retained_study_data(client, engine
         assert session.get(Flashcard, ids[1]) is None
         assert session.get(CardReviewState, (1, ids[0])).repetitions == 2
         assert session.get(CardReviewState, (1, ids[1])) is None
-        assert session.get(CardLabel, (ids[0], 'biology')) is not None
-        assert session.get(CardLabel, (ids[1], 'biology')) is None
+        assert session.get(CardTag, (ids[0], 'biology')) is not None
+        assert session.get(CardTag, (ids[1], 'biology')) is None
         assert len(session.scalars(select(Review)).all()) == 1
 
 
@@ -144,3 +146,24 @@ def test_reminder_configuration_is_private_and_does_not_claim_delivery(client, m
     signup(client)
     monkeypatch.delenv('RESEND_API_KEY', raising=False)
     assert client.get('/api/reminders/status').json() == {'email_configured': False}
+
+
+def test_delete_deck_removes_cards_and_study_data_and_is_owner_only(client, engine):
+    deck_id, ids = seed(client, engine)
+    client.post('/api/auth/logout')
+    signup(client, {'email': 'other@example.com', 'password': 'study-password'})
+    assert client.delete(f'/api/decks/{deck_id}').status_code == 404
+    with Session(engine) as session:
+        assert session.get(Deck, deck_id) is not None
+    client.post('/api/auth/logout')
+    assert client.delete(f'/api/decks/{deck_id}').status_code == 401
+    assert client.post('/api/auth/login', json={'email': 'student@example.com', 'password': 'study-password'}).status_code == 200
+    assert client.delete(f'/api/decks/{deck_id}').status_code == 204
+    assert client.get(f'/api/decks/{deck_id}').status_code == 404
+    with Session(engine) as session:
+        assert session.get(Deck, deck_id) is None
+        assert all(session.get(Flashcard, card_id) is None for card_id in ids)
+        assert session.scalars(select(CardTag)).all() == []
+        assert session.scalars(select(Review)).all() == []
+        assert session.scalars(select(CardReviewState)).all() == []
+    assert client.delete(f'/api/decks/{deck_id}').status_code == 404
