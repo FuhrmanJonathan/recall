@@ -1,6 +1,6 @@
 import type { QuizAttempt, QuizResult } from "./quiz-scoring";
 
-export type Exercise = { source_card_id: number; context: string; before: string; answer: string; after: string };
+export type Exercise = { source_card_id: number; source_deck_id?: number; source_deck_title?: string; context: string; before: string; answer: string; after: string; options?: string[]; tags?: string[]; labels?: string[] };
 export type SavedAttempt = QuizAttempt & { result: QuizResult };
 export type Summary = { correct: number; incorrect: number; unanswered: number; accuracy: number };
 export type QuizRun = {

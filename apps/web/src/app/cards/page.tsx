@@ -9,8 +9,10 @@ import { RequireAuth, useAuth } from "@/components/auth";
 import { Card, btnPrimary, btnSecondary } from "@/components/ui";
 import StudyFocus from "@/components/study-focus";
 import { defaultSelection, readSelection, selectionFromUrl, selectionParams, shuffled, type StudySelection } from "@/lib/study-selection";
+import type { CardImage } from "@/components/card-image";
+import { SourceButton } from "@/components/card-source";
 
-type CardData = { id: number; deck_id: number; deck_title: string; question: string; answer: string; quiz_ready: boolean; labels: string[]; due_at: string | null; status: "new" | "due" | "upcoming" };
+type CardData = { id: number; deck_id: number; deck_title: string; question: string; answer: string; quiz_ready: boolean; labels: string[]; due_at: string | null; status: "new" | "due" | "upcoming"; images?: CardImage[] };
 type Queue = { cards: CardData[]; total: number };
 type Mode = "due" | "practice" | "difficult";
 type Rating = "Again" | "Hard" | "Good" | "Easy";
@@ -169,6 +171,7 @@ type StudySnapshot = { mode: Mode; selection?: StudySelection; deckId?: string; 
 function Study() {
   const router = useRouter();
   const [quizSelection, setQuizSelection] = useState<number[]>([]);
+  const [quizFormat, setQuizFormat] = useState<"cloze" | "mcq">("cloze");
   const { user } = useAuth();
   const sessionKey = `recall:study:${user?.id}`;
   const selectionKey = `recall:study-selection:${user?.id}`;
@@ -216,11 +219,11 @@ function Study() {
             if (res.status === 404) return null;
             return check(res);
           })));
-          const freshCards = new Map<number, { question: string; answer: string; title: string }>();
-          for (const deck of decks) if (deck) for (const card of deck.flashcards) freshCards.set(card.id, { question: card.question, answer: card.answer, title: deck.title });
+          const freshCards = new Map<number, { question: string; answer: string; title: string; images: CardImage[] }>();
+          for (const deck of decks) if (deck) for (const card of deck.flashcards) freshCards.set(card.id, { question: card.question, answer: card.answer, title: deck.title, images: card.images ?? [] });
           const restored = remaining.filter((card) => freshCards.has(card.id)).map((card) => {
             const fresh = freshCards.get(card.id)!;
-            return { ...card, question: fresh.question, answer: fresh.answer, deck_title: fresh.title };
+            return { ...card, question: fresh.question, answer: fresh.answer, deck_title: fresh.title, images: fresh.images };
           });
           if (controller.signal.aborted) return;
           setMode(saved.mode); setSelection(readSelection(saved.selection ?? { deckIds: saved.deckId ? [saved.deckId] : [], tags: saved.label ? [saved.label] : [] })); setOffset(saved.offset);
@@ -304,7 +307,7 @@ function Study() {
     function onKeyDown(event: KeyboardEvent) {
       if (event.defaultPrevented || event.repeat || event.isComposing || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
       // Leave typing, number inputs, and custom form controls to the browser.
-      if (event.target instanceof Element && event.target.closest("input, textarea, select, [contenteditable]:not([contenteditable='false']), [role='textbox'], [role='combobox'], [role='spinbutton'], [role='slider']")) return;
+      if (event.target instanceof Element && event.target.closest("input, textarea, select, [contenteditable]:not([contenteditable='false']), [role='textbox'], [role='combobox'], [role='spinbutton'], [role='slider'], [role='dialog']")) return;
       const rating = /^[1-4]$/.test(event.key) ? ratings[Number(event.key) - 1] : undefined;
       if (!rating || lock.current) return;
       event.preventDefault();
@@ -316,6 +319,7 @@ function Study() {
   if (!ready) return <section className="mx-auto max-w-3xl"><h1 className="text-3xl font-semibold">Study</h1><p role="status" className="mt-6 text-gray-600">Opening your study session…</p></section>;
   if (session) {
     const card = session[index];
+    const sideImages = (card?.images ?? []).filter((i) => i.side === (flipped ? "answer" : "question"));
     return <section className="mx-auto max-w-2xl">
       <div className="flex items-center justify-between gap-4">
         <button disabled={saving} onClick={back} className={btnSecondary + disabled}>← Back to cards</button>
@@ -326,8 +330,17 @@ function Study() {
         <Link href={`/decks/${card.deck_id}`} className="mt-3 inline-block text-sm text-gray-600 hover:text-accent">{card.deck_title} ↗</Link>
         <div className="mt-4 h-1.5 overflow-hidden rounded-full bg-gray-200"><div className="h-full bg-accent" style={{ width: `${index / session.length * 100}%` }} /></div>
         <button ref={cardRef} aria-describedby="study-card-content" aria-label={flipped ? "Answer. Flip to question" : "Question. Flip to answer"} disabled={saving} onClick={() => setFlipped(!flipped)} className="mt-6 block w-full rounded-2xl text-left">
-          <Card className="flex min-h-72 flex-col justify-between p-7 sm:p-10"><span className="flex w-full items-center justify-between gap-3"><span className="text-sm font-semibold text-gray-600">{flipped ? "Answer" : "Question"}</span><Yogo expression={flipped ? "encouraging" : "thinking"} size={48} /></span><p id="study-card-content" className="my-9 whitespace-pre-wrap break-words text-center text-2xl leading-relaxed">{flipped ? card.answer : card.question}</p><span className="text-center text-sm text-accent">{flipped ? "Show question ↻" : "Show answer ↻"}</span></Card>
+          <Card className="flex min-h-72 flex-col justify-between p-7 sm:p-10"><span className="flex w-full items-center justify-between gap-3"><span className="text-sm font-semibold text-gray-600">{flipped ? "Answer" : "Question"}</span><Yogo expression={flipped ? "encouraging" : "thinking"} size={48} /></span>
+            <span className="flex w-full flex-col items-center">
+              <p id="study-card-content" className="my-9 whitespace-pre-wrap break-words text-center text-2xl leading-relaxed">{flipped ? card.answer : card.question}</p>
+              {sideImages.length > 0 && <span className="mb-6 flex flex-wrap justify-center gap-3">
+                {sideImages.map((i) => /* eslint-disable-next-line @next/next/no-img-element */
+                  <img key={i.id} src={`/api/images/${i.id}`} alt="" className="max-h-56 max-w-full rounded-lg border border-gray-200 object-contain" />)}
+              </span>}
+            </span>
+            <span className="text-center text-sm text-accent">{flipped ? "Show question ↻" : "Show answer ↻"}</span></Card>
         </button>
+        {flipped && <div className="mt-4 flex flex-wrap items-center justify-center gap-x-3 gap-y-1 text-center"><SourceButton key={card.id} cardId={card.id} /><span className="text-xs text-gray-500">Got it wrong? See the part of your notes it came from.</span></div>}
         {!flipped ? <button disabled={saving} onClick={() => setFlipped(true)} className={`mt-5 w-full ${btnPrimary}`}>Show answer</button> : mode !== "due" ? <button className={`mt-5 w-full ${btnPrimary}`} onClick={() => { setFlipped(false); setIndex((value) => value + 1); }}>Next card →</button> : <div className="mt-6">
           <div className="grid grid-cols-4 gap-2">{ratings.map((rating, i) => <button key={rating} disabled={saving || conflict} aria-keyshortcuts={String(i + 1)} title={`${rating} (press ${i + 1})`} onClick={() => void rate(rating)} className="flex flex-col items-center gap-1.5 rounded-xl border border-gray-300 bg-white px-2 py-3 text-center text-sm font-semibold transition-colors hover:border-accent hover:bg-blue-50 focus-visible:border-accent disabled:cursor-not-allowed disabled:opacity-50 sm:text-base"><kbd aria-hidden="true" className="inline-flex h-6 min-w-6 items-center justify-center rounded-md border border-gray-200 bg-gray-50 px-1 font-sans text-xs text-gray-600">{i + 1}</kbd><span>{rating}</span></button>)}</div>
           <p className="mt-3 text-center text-xs text-gray-500">Press 1–4 to rate this card.</p>
@@ -349,7 +362,7 @@ function Study() {
     <div className="mt-6"><StudyFocus selection={selection} decks={decks} tags={labels.map(label => label.name)} loading={loading} error={!!error} count={queue.total} onChange={next => filter(() => setSelection(next))} /></div>
     {loading ? <p role="status" className="mt-8">Loading cards…</p> : error ? <Card className="mt-6 p-5"><p role="alert" className="text-red-700">{error}</p><button onClick={reload} className={`mt-3 ${btnSecondary}`}>Try again</button></Card> : <>
       <div className="my-6 flex flex-wrap items-center justify-between gap-3"><p role="status" className="text-base">{queue.total} {mode === "due" ? "cards ready to review" : "cards to practice"}{queue.total > queue.cards.length && ` · Showing ${offset + 1}–${offset + queue.cards.length}`}</p><button disabled={!queue.cards.length} onClick={() => start()} className={btnPrimary + disabled}>{mode === "due" ? "Start review" : "Start practice"}{queue.cards.length > 0 && ` (${queue.cards.length})`} →</button></div>
-      {quizCards.length > 0 && <div className="mb-6 flex flex-wrap items-center gap-3"><button disabled={!quizCards.some(c => quizSelection.includes(c.id))} className={btnSecondary + disabled} onClick={() => { const ids = quizCards.filter(c => quizSelection.includes(c.id)).map(c => c.id); router.push(`/quiz?cards=${ids.join(",")}&attempt=${crypto.randomUUID()}`); }}>Create quiz ({quizCards.filter(c => quizSelection.includes(c.id)).length}) →</button><button className="text-sm text-accent underline" onClick={() => setQuizSelection(quizCards.every(c => quizSelection.includes(c.id)) ? [] : quizCards.map(c => c.id))}>{quizCards.every(c => quizSelection.includes(c.id)) ? "Clear selection" : "Select all quiz-ready cards"}</button><p className="text-sm text-gray-600">Up to 100 cards · Uses saved quiz questions · No AI call when starting a quiz</p></div>}
+      {quizCards.length > 0 && <div className="mb-6 flex flex-wrap items-center gap-3"><label className="text-sm">Question type <select className={inputStyle} value={quizFormat} onChange={e => setQuizFormat(e.target.value === "mcq" ? "mcq" : "cloze")}><option value="cloze">Fill in the blank</option><option value="mcq">Multiple choice</option></select></label><button disabled={!quizCards.some(c => quizSelection.includes(c.id))} className={btnSecondary + disabled} onClick={() => { const ids = quizCards.filter(c => quizSelection.includes(c.id)).map(c => c.id); router.push(`/quiz?cards=${ids.join(",")}&format=${quizFormat}&attempt=${crypto.randomUUID()}`); }}>Create quiz ({quizCards.filter(c => quizSelection.includes(c.id)).length}) →</button><button className="text-sm text-accent underline" onClick={() => setQuizSelection(quizCards.every(c => quizSelection.includes(c.id)) ? [] : quizCards.map(c => c.id))}>{quizCards.every(c => quizSelection.includes(c.id)) ? "Clear selection" : "Select all quiz-ready cards"}</button><p className="text-sm text-gray-600">Up to 100 cards · Uses saved quiz questions · No AI call when starting a quiz</p></div>}
       {!queue.cards.length && <Card className="p-6"><p>{mode === "due" ? "You’re caught up for these filters." : "No cards match these filters."}</p><div className="mt-4 flex flex-wrap gap-3">{mode === "due" && <button onClick={() => filter(() => setMode("practice"))} className={btnPrimary}>Practice these cards instead</button>}<Link href="/decks" className={btnSecondary}>Go to My Decks</Link></div></Card>}
       <div className="space-y-4">{queue.cards.map((card, cardIndex) => <Card key={card.id} className="overflow-hidden">
         <label className="flex items-center gap-2 px-5 pt-4 text-sm"><input disabled={!card.quiz_ready} type="checkbox" checked={quizSelection.includes(card.id)} onChange={e => setQuizSelection(ids => e.target.checked ? [...ids, card.id] : ids.filter(id => id !== card.id))} />{card.quiz_ready ? "Select for quiz" : "Use Edit quiz to add a question for this card"}</label>

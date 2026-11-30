@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 from app import flashcards
 from recall_db.database import Base, create_database_engine, create_tables
 from recall_db.models import CardReviewState, Deck, Flashcard, QuizQuestion, QuizRun, Review, StudyActivity, User
+from recall_db.models import CardTag, DeckLabel
 from tests.test_reviews import setup
 from tests.test_study import AUTH, OTHER
 
@@ -81,6 +82,75 @@ def test_text_limit_still_applies(setup):
     client, engine, (_, _, base) = setup
     card = add_card(engine, base, answer='x'*12001, blank='x')
     assert start(client, [card]).status_code == 422
+
+
+def test_multiple_choice_prioritizes_shared_tag_count(setup):
+    client, engine, (_, _, base) = setup
+    source, best, second, third, unrelated = [
+        add_card(engine, base, answer=name, blank=name)
+        for name in ("Source", "Best", "Second", "Third", "Unrelated")
+    ]
+    with Session(engine) as session:
+        for card_id, tags in (
+            (source, ("a", "b", "c")), (best, ("a", "b", "c")),
+            (second, ("a", "b")), (third, ("c",)), (unrelated, ("d",)),
+        ):
+            session.add_all(CardTag(flashcard_id=card_id, name=tag) for tag in tags)
+        session.commit()
+    response = start(client, [source], format="mcq")
+    assert response.status_code == 201, response.text
+    assert set(response.json()["exercises"][0]["options"]) == {
+        "Source", "Best", "Second", "Third",
+    }
+
+
+def test_same_tag_in_two_decks_filters_retry_to_one_deck(setup):
+    client, engine, (owner, _, base) = setup
+    first = add_card(engine, base, answer="Mitosis", blank="Mitosis")
+    second = add_card(engine, base, answer="Meiosis", blank="Meiosis")
+    with Session(engine) as session:
+        first_deck = session.get(Flashcard, first).deck_id
+        deck = Deck(title="Second deck", user_id=owner)
+        session.add(deck)
+        session.flush()
+        session.get(Flashcard, second).deck_id = deck.id
+        session.add_all(CardTag(flashcard_id=card, name="chapter 3") for card in (first, second))
+        session.commit()
+    run = start(client, [first, second]).json()
+    assert run["exercises"][1]["source_deck_title"] == "Second deck"
+    assert finish(client, run, ["", ""]).status_code == 200
+    retry = start(client, parent_id=run["id"], mode="missed", tag="chapter 3", tag_deck_id=first_deck)
+    assert retry.status_code == 201, retry.text
+    assert [q["source_card_id"] for q in retry.json()["exercises"]] == [first]
+
+
+def test_multiple_choice_and_filtered_retry(setup):
+    client, engine, (_, _, base) = setup
+    first, second, third, fourth = [add_card(engine, base, answer=a, blank=a)
+                                   for a in ("Mitosis", "Meiosis", "Anaphase", "Telophase")]
+    with Session(engine) as session:
+        deck_id = session.get(Flashcard, first).deck_id
+        session.get(Flashcard, base).answer = "Mitosis"
+        session.add_all([CardTag(flashcard_id=first, name="chapter 3"),
+                         DeckLabel(deck_id=deck_id, name="biology")])
+        session.commit()
+    response = start(client, [first, second], format="mcq")
+    assert response.status_code == 201, response.text
+    run = response.json()
+    options = run["exercises"][0]["options"]
+    assert set(options) == {"Mitosis", "Meiosis", "Anaphase", "Telophase"}
+    assert len(options) == 4
+    assert finish(client, run, ["Invented answer", ""]).status_code == 422
+    assert finish(client, run, ["Meiosis", ""], [True, False]).status_code == 422
+    assert finish(client, run, ["Meiosis", ""]).status_code == 200
+    retry = start(client, parent_id=run["id"], mode="missed", tag="chapter 3", label="biology")
+    assert retry.status_code == 201, retry.text
+    assert retry.json()["exercises"] == [run["exercises"][0]]
+    with Session(engine) as session:
+        for card_id in (second, third, fourth):
+            session.delete(session.get(Flashcard, card_id))
+        session.commit()
+    assert "options" not in start(client, [first], format="mcq").json()["exercises"][0]
 
 
 def test_history_and_retry_preserve_scores_and_source_snapshots(setup):

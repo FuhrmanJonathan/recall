@@ -6,6 +6,7 @@ import { canLeavePage } from "@/components/use-leave-guard";
 import { usePathname, useRouter } from "next/navigation";
 import { useAuth } from "@/components/auth";
 import { Wordmark } from "@/components/ui";
+import ThemeToggle from "@/components/theme-toggle";
 
 const appLinks = [
   { href: "/dashboard", label: "Dashboard" },
@@ -79,6 +80,7 @@ export default function Navbar() {
           className="w-full rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm focus:border-blue-500 focus:outline-none" />
       </form>}
       {!loading && <nav className="flex flex-1 flex-wrap items-center justify-end gap-1 text-sm sm:gap-2" aria-label="Main navigation">
+        <ThemeToggle />
         {user ? <>
           {appLinks.map(link => <Link key={link.href} href={link.href} className={linkClass(link.href)}
             aria-current={(pathname === link.href || pathname.startsWith(`${link.href}/`)) ? "page" : undefined}>{link.label}</Link>)}
