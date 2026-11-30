@@ -5,7 +5,7 @@ from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
 from app.deps import get_current_user, get_session
-from recall_db.models import Deck, Flashcard, QuizQuestion, User
+from recall_db.models import CardImage, CardLabel, CardTag, Deck, DeckLabel, Flashcard, QuizQuestion, User
 
 router = APIRouter(prefix="/api", tags=["sharing"])
 
@@ -110,12 +110,16 @@ def copy_public_deck(
     deck = Deck(user_id=user.id, title=source.title,
                 description=source.description, subject=source.subject,
                 is_public=False)
+    deck.labels = [DeckLabel(name=label.name, color=label.color) for label in source.labels]
     copied_cards = []
     for card in source.flashcards:
         copied = Flashcard(
             question=card.question,
             answer=card.answer,
             cloze_blank=card.cloze_blank,
+            needs_review=card.needs_review,
+            tags=[CardTag(name=tag.name, color=tag.color) for tag in card.tags],
+            images=[CardImage(side=image.side, content_type=image.content_type, data=image.data) for image in card.images],
         )
         if card.quiz_question is not None:
             copied.quiz_question = QuizQuestion(
@@ -127,5 +131,11 @@ def copy_public_deck(
         copied_cards.append(copied)
     deck.flashcards.extend(copied_cards)
     session.add(deck)
+    session.flush()
+    copied_ids = {original.id: copied.id for original, copied in zip(source.flashcards, copied_cards)}
+    labels = session.execute(select(CardLabel.flashcard_id, CardLabel.name, CardLabel.color).where(
+        CardLabel.flashcard_id.in_(copied_ids)
+    )).all()
+    session.add_all(CardLabel(flashcard_id=copied_ids[card_id], name=name, color=color) for card_id, name, color in labels)
     session.commit()
     return {"id": deck.id, "title": deck.title, "card_count": len(deck.flashcards)}

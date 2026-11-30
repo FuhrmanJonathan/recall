@@ -2,11 +2,10 @@
 
 import os
 import zlib
-from collections import Counter
 from pathlib import PurePath
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, Form, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, Form, HTTPException, Response, UploadFile
 from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator
 from sqlalchemy import func, select, update
@@ -34,13 +33,12 @@ from app.flashcards import (
     normalize_focus,
 )
 from app.text import clean_text
-from recall_db.models import COLORS, CardTag, Deck, DeckLabel, DeckSource, Flashcard, User
+from recall_db.models import COLORS, CardTag, Deck, DeckGroup, DeckLabel, DeckSource, Flashcard, LectureSource, User
 
 router = APIRouter(prefix="/api")
 
-# "general" -> deck labels (broad topics). "specific" -> card tags (one concept per card).
-# Both come from app.autotag (HDBSCAN clusters named by the LLM).
-_MAX_DECK_LABELS = 3                          # auto-generated deck labels
+# Both tag modes put tags on CARDS (app.autotag: clusters named by the LLM).
+# "general" -> fewer, section-level tags; "specific" -> more, narrower concept tags.
 _MAX_ITEMS = 10                               # labels per deck / tags per card
 
 _SIZE_LIMITS = {
@@ -103,6 +101,8 @@ class DeckOut(BaseModel):
 
 class GeneratedDeckOut(DeckOut):
     source: str  # "pdf", "text", "docx" or "image"
+    added_count: int = 0
+    skipped_count: int = 0
 
 
 def _deck_out(deck: Deck) -> DeckOut:
@@ -166,16 +166,30 @@ async def generate_flashcards(
     title: str | None = Form(default=None),
     focus: str | None = Form(default=None, max_length=config.MAX_FOCUS_CHARS),
     tag_mode: str | None = Form(default=None),
+    deck_id: int | None = Form(default=None, gt=0),
+    group_id: int | None = Form(default=None, gt=0),
     session: Session = Depends(get_session),
     user: User = Depends(get_current_user),
 ) -> GeneratedDeckOut:
     """Turn an uploaded file of class notes into a saved deck of flashcards.
 
     ``focus`` is optional free text (e.g. "DNA replication") telling the generator which
-    topic to put extra emphasis on. ``tag_mode`` is optional too: ``"general"`` gives the
-    deck up to 3 broad labels, ``"specific"`` groups similar cards and gives each group one
-    concept tag (a tag always covers at least 2 cards). Leave it out for neither.
+    topic to put extra emphasis on. ``tag_mode`` is optional too: ``"general"`` tags each
+    card with 1-2 section-level topics (about one tag per 10 cards), ``"specific"`` with
+    1-3 narrower concepts (about one tag per 5 cards). Either way a tag covers at least
+    3-4 cards once the deck is big enough. Leave it out for no tags.
     """
+    if deck_id is not None and group_id is not None:
+        raise HTTPException(422, "Choose an existing deck or a group for a new deck.")
+    if group_id is not None:
+        if session.scalar(select(DeckGroup.id).where(DeckGroup.id == group_id, DeckGroup.user_id == user.id)) is None:
+            raise HTTPException(404, "Group not found.")
+        session.rollback()
+    if deck_id is not None:
+        if session.scalar(select(Deck.id).where(Deck.id == deck_id, Deck.user_id == user.id)) is None:
+            raise HTTPException(404, "Deck not found.")
+        # Do not hold a read transaction open during a potentially long AI request.
+        session.rollback()
     filename = file.filename or ""
     kind = detect_source_kind(filename)
     if kind is None:
@@ -206,15 +220,22 @@ async def generate_flashcards(
     if not cards:
         raise HTTPException(status_code=422, detail="No flashcards could be generated.")
 
-    # Tagging runs after generation: cluster the cards, then name the clusters.
-    tags = await auto_tag(cards, mode) if mode else None
-
     deck_title = (title or PurePath(filename).stem or "Untitled deck").strip()[:200]
+    # Tagging runs after generation: cluster the cards, then name the clusters.
+    tags = await auto_tag(cards, mode, subject=deck_title) if mode else None
+
     source = _deck_source(kind, filename, data, text)
-    deck = await run_in_threadpool(
-        _save_deck, session, user, deck_title, cards, mode, tags, source
-    )
-    return GeneratedDeckOut(**_deck_out(deck).model_dump(), source=kind.value)
+    if deck_id is None:
+        deck = await run_in_threadpool(
+            _save_deck, session, user, deck_title, cards, mode, tags, source, group_id
+        )
+        added, skipped = len(deck.flashcards), 0
+    else:
+        deck, added, skipped = await run_in_threadpool(
+            _append_to_deck, session, user, deck_id, cards, mode, tags, source
+        )
+    return GeneratedDeckOut(**_deck_out(deck).model_dump(), source=kind.value,
+                            added_count=added, skipped_count=skipped)
 
 
 @router.get("/decks/{deck_id}")
@@ -227,6 +248,21 @@ def get_deck(
     if deck is None or deck.user_id != user.id:
         raise HTTPException(status_code=404, detail="Deck not found.")
     return _deck_out(deck)
+
+
+@router.delete("/decks/{deck_id}", status_code=204)
+def delete_deck(
+    deck_id: int,
+    session: Session = Depends(get_session),
+    user: User = Depends(get_current_user),
+) -> Response:
+    """Delete a deck with all of its cards, tags, images, reviews and saved notes."""
+    deck = session.scalar(select(Deck).where(Deck.id == deck_id, Deck.user_id == user.id))
+    if deck is None:
+        raise HTTPException(status_code=404, detail="Deck not found.")
+    session.delete(deck)  # cards cascade in the ORM; reviews etc. cascade in the database
+    session.commit()
+    return Response(status_code=204)
 
 
 class DeckCardIn(BaseModel):
@@ -414,16 +450,64 @@ def _deck_source(kind: SourceKind, filename: str, data: bytes, text: str | None)
 def _save_deck(
     session: Session, user: User, title: str, cards: list[CardDraft],
     tag_mode: str | None = None, tags: list[list[str]] | None = None,
-    source: DeckSource | None = None,
+    source: DeckSource | None = None, group_id: int | None = None,
 ) -> Deck:
-    deck = Deck(title=title, user_id=user.id)
+    if group_id is not None and session.scalar(select(DeckGroup.id).where(
+        DeckGroup.id == group_id, DeckGroup.user_id == user.id,
+    )) is None:
+        raise HTTPException(404, "Group no longer available. No deck was created.")
+    deck = Deck(title=title, user_id=user.id, group_id=group_id)
     if source is not None:
         deck.source = source
+    _add_cards(session, user, deck, cards, tag_mode, tags)
+    session.commit()
+    return deck
+
+
+def _append_to_deck(
+    session: Session, user: User, deck_id: int, cards: list[CardDraft],
+    tag_mode: str | None, tags: list[list[str]] | None, source: DeckSource,
+) -> tuple[Deck, int, int]:
+    claimed = session.execute(update(Deck).where(
+        Deck.id == deck_id, Deck.user_id == user.id,
+    ).values(version=Deck.version + 1).execution_options(synchronize_session=False))
+    if claimed.rowcount != 1:
+        session.rollback()
+        raise HTTPException(404, "Deck no longer available. Your upload has not changed any cards.")
+    deck = session.get(Deck, deck_id, populate_existing=True)
+    seen = {" ".join(card.question.casefold().split()) for card in deck.flashcards}
+    additions, added_tags = [], []
+    for index, card in enumerate(cards):
+        key = " ".join(card.question.casefold().split())
+        if key not in seen:
+            seen.add(key)
+            additions.append(card)
+            added_tags.append(tags[index] if tags is not None and len(tags) == len(cards) else [])
+    if not additions:
+        session.rollback()
+        return deck, 0, len(cards)
+    if len(deck.flashcards) + len(additions) > 1000:
+        session.rollback()
+        raise HTTPException(422, "This upload would exceed 1,000 cards in this deck. Use a smaller upload or create a new deck.")
+    lecture = LectureSource(deck_id=deck.id, kind=source.kind, filename=source.filename,
+                            text=source.text, content_type=source.content_type, data=source.data)
+    session.add(lecture)
+    session.flush()
+    _add_cards(session, user, deck, additions, tag_mode, added_tags, lecture.id)
+    session.commit()
+    return deck, len(additions), len(cards) - len(additions)
+
+
+def _add_cards(
+    session: Session, user: User, deck: Deck, cards: list[CardDraft],
+    tag_mode: str | None, tags: list[list[str]] | None, lecture_source_id: int | None = None,
+) -> None:
     flashcards = [
         Flashcard(
             question=card.question, answer=card.answer,
             needs_review=card.needs_review, cloze_blank=card.cloze_blank or None,
             source_excerpt=card.source_quote or None, source_page=card.source_page or None,
+            lecture_source_id=lecture_source_id,
         )
         for card in cards
     ]
@@ -431,17 +515,13 @@ def _save_deck(
         preserve_question(flashcard)
 
     names = tags if tags is not None and len(tags) == len(cards) else [[] for _ in cards]
-    if tag_mode == "general":
-        # Broad topics become DECK labels: the biggest clusters first.
-        known = known_label_colors(session, user.id)
-        top = Counter(n for ns in names for n in ns).most_common(_MAX_DECK_LABELS)
-        deck.labels = [DeckLabel(name=n, color=known.get(n) or default_color(n)) for n, _ in top]
-    elif tag_mode == "specific":
-        # Cluster concepts become CARD tags, scoped to this deck.
+    if tag_mode in TAG_MODES:
+        # Auto-tags are CARD tags, scoped to this deck (shown in Study and the editor).
+        # They never become deck labels: a label on the deck applies to every card.
+        colors = {t.name: t.color for c in deck.flashcards for t in c.tags}
         for flashcard, ns in zip(flashcards, names):
-            flashcard.tags = [CardTag(name=n, color=default_color(n)) for n in ns[:_MAX_ITEMS]]
+            unique = list(dict.fromkeys(ns))[:_MAX_ITEMS]
+            flashcard.tags = [CardTag(name=n, color=colors.get(n) or default_color(n)) for n in unique]
 
     deck.flashcards.extend(flashcards)
     session.add(deck)
-    session.commit()
-    return deck

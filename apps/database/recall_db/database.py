@@ -41,6 +41,27 @@ def create_tables(target_engine: Engine = engine) -> None:
 
     Base.metadata.create_all(target_engine)
     _add_missing_columns(target_engine)
+    _move_legacy_card_labels(target_engine)
+
+
+def _move_legacy_card_labels(target_engine: Engine) -> None:
+    """Move old Study-page labels (card_labels) into card_tags, the one per-card table.
+
+    The Study page used to read and write card_labels while generation, CSV import and
+    the deck editor used card_tags, so tags never showed up while reviewing. Rows are
+    copied (skipping names the card already has) and then removed, so this is a no-op
+    on every later startup and never re-adds a tag the user deleted.
+    """
+    if not inspect(target_engine).has_table("card_labels"):
+        return
+    with target_engine.begin() as connection:
+        connection.execute(text(
+            "INSERT INTO card_tags (flashcard_id, name, color) "
+            "SELECT l.flashcard_id, l.name, l.color FROM card_labels l "
+            "WHERE NOT EXISTS (SELECT 1 FROM card_tags t "
+            "WHERE t.flashcard_id = l.flashcard_id AND t.name = l.name)"
+        ))
+        connection.execute(text("DELETE FROM card_labels"))
 
 
 # create_all() never alters tables that already exist, so columns added after the
@@ -51,10 +72,12 @@ _ADDED_COLUMNS: dict[str, dict[str, str]] = {
         "needs_review": "BOOLEAN NOT NULL DEFAULT 0",
         "cloze_blank": "TEXT",
         "source_excerpt": "TEXT",
+        "lecture_source_id": "INTEGER REFERENCES lecture_sources(id) ON DELETE SET NULL",
         "source_page": "INTEGER",
     },
     "decks": {
         "version": "INTEGER NOT NULL DEFAULT 1",
+        "group_id": "INTEGER REFERENCES deck_groups(id) ON DELETE SET NULL",
         "is_public": "BOOLEAN NOT NULL DEFAULT 0",
         "description": "TEXT NOT NULL DEFAULT ''",
         "subject": "VARCHAR(100) NOT NULL DEFAULT ''",

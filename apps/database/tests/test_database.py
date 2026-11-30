@@ -4,7 +4,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from recall_db.database import Base, create_database_engine, create_tables
-from recall_db.models import AuthSession, Deck, Flashcard, GoogleIdentity, GoogleLoginChallenge, User
+from recall_db.models import AuthSession, Deck, DeckGroup, Flashcard, GoogleIdentity, GoogleLoginChallenge, User
 
 
 @pytest.fixture()
@@ -47,7 +47,7 @@ def test_duplicate_email_is_rejected(session: Session):
 
 def test_google_tables_are_added_to_existing_database_without_changing_accounts(tmp_path):
     engine = create_database_engine(f"sqlite:///{tmp_path / 'existing.db'}")
-    Base.metadata.create_all(engine, tables=[User.__table__, Deck.__table__])
+    Base.metadata.create_all(engine, tables=[User.__table__, DeckGroup.__table__, Deck.__table__])
     with Session(engine) as session:
         user = User(email="existing@example.com", password_hash="keep-this-hash")
         session.add(user)
@@ -128,4 +128,5 @@ def test_existing_decks_gain_revision_without_losing_data(tmp_path):
     create_tables(engine)  # Repeated startup must be safe.
     with engine.connect() as connection:
         assert connection.execute(text("SELECT title, version, is_public, description, subject FROM decks WHERE id=1")).one() == ('Existing deck', 1, 0, '', '')
+        assert connection.execute(text("SELECT group_id FROM decks WHERE id=1")).scalar() is None
     engine.dispose()

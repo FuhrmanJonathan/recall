@@ -45,6 +45,7 @@ export default function ProfileView({ profile, isOwner = false }: { profile: Use
         <p className="mt-1 text-sm text-gray-600">{deck.subject || "General"} · {deck.card_count} cards</p>
         {deck.description && <p className="mt-3 flex-1 break-words text-sm text-gray-700">{deck.description}</p>}
         <div className="mt-4 flex items-center gap-3">
+          <Link href={`/explore?deck=${deck.id}`} className="text-sm font-semibold text-accent hover:underline">Cards & discussion →</Link>
           {isOwner ? <Link href={`/decks/${deck.id}`} className="text-sm font-semibold text-accent">Open deck →</Link> : <button type="button" onClick={() => void copyDeck(deck.id)} disabled={copying !== null || copied.includes(deck.id)} className={btnPrimary}>{copied.includes(deck.id) ? "Added to My Decks" : copying === deck.id ? "Copying…" : "Copy to My Decks"}</button>}
         </div>
       </Card>)}

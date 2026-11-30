@@ -10,6 +10,8 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.deps import get_current_user, get_session
+from app.community import vote_count, comment_count
+from typing import Literal
 from recall_db.models import Deck, Flashcard, User, UserProfile
 from uuid import uuid4
 from app.images import sniff, MAX_BYTES
@@ -214,6 +216,8 @@ class UserSearchResult(BaseModel):
 
 
 class DiscoverDeck(ProfileDeck):
+    upvote_count: int
+    comment_count: int
     creator_username: str | None
     creator_display_name: str | None
     creator_avatar_url: str | None
@@ -254,11 +258,13 @@ def discover_users(
 @router.get("/discover/decks", response_model=list[DiscoverDeck])
 def discover_decks(
     q: str = Query(default="", max_length=100),
+    sort: Literal["newest", "upvotes"] = "newest",
     session: Session = Depends(get_session),
 ):
     stmt = (
         select(
             Deck.id, Deck.title, Deck.description, Deck.subject,
+            vote_count().label("upvote_count"), comment_count().label("comment_count"),
             func.count(Flashcard.id).label("card_count"),
             UserProfile.username.label("creator_username"),
             UserProfile.display_name.label("creator_display_name"),
@@ -280,8 +286,11 @@ def discover_decks(
             UserProfile.username.ilike(pattern, escape="\\") |
             UserProfile.display_name.ilike(pattern, escape="\\")
         )
+    ordering = [Deck.created_at.desc(), Deck.id.desc()]
+    if sort == "upvotes":
+        ordering.insert(0, vote_count().desc())
     return [DiscoverDeck(**dict(row._mapping)) for row in
-            session.execute(stmt.order_by(Deck.created_at.desc(), Deck.id.desc()).limit(100))]
+            session.execute(stmt.order_by(*ordering).limit(100))]
 @router.post("/me/avatar", response_model=ProfileResponse)
 def upload_avatar(
     file: UploadFile = File(...),

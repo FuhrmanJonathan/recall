@@ -128,3 +128,70 @@ def submit_review(
         session.rollback()
         raise
     return response
+
+
+class UndoOut(BaseModel):
+    review_id: int
+    flashcard_id: int
+    rating: str
+    due_at: datetime | None
+
+
+UNDO_WINDOW_SECONDS = 60 * 60
+
+
+@router.delete("/reviews/{review_id}", response_model=UndoOut)
+def undo_review(
+    review_id: int,
+    session: Session = Depends(get_session),
+    user: User = Depends(get_current_user),
+) -> UndoOut:
+    """Take back the user's most recent rating, as if it never happened.
+
+    Review history is the source of truth, so the card's schedule is rebuilt by
+    replaying the reviews that remain instead of trusting a client-sent state.
+    """
+    latest = session.scalar(
+        select(Review).where(Review.user_id == user.id)
+        .order_by(Review.created_at.desc(), Review.id.desc()).limit(1)
+    )
+    if latest is None or latest.id != review_id:
+        raise HTTPException(409, "Only your most recent answer can be undone.")
+    reviewed_at = _stored_utc(latest.created_at)
+    if (_now() - reviewed_at).total_seconds() > UNDO_WINDOW_SECONDS:
+        raise HTTPException(409, "This answer is too old to undo.")
+
+    card_id, rating = latest.flashcard_id, latest.rating
+    saved = session.get(CardReviewState, (user.id, card_id))
+    remaining = session.scalars(
+        select(Review).where(
+            Review.user_id == user.id, Review.flashcard_id == card_id, Review.id != latest.id,
+        ).order_by(Review.created_at, Review.id)
+    ).all()
+    state = ReviewState()
+    for event in remaining:
+        state = review_rating(state, event.rating, reviewed_at=_stored_utc(event.created_at)).state
+
+    session.delete(latest)
+    if saved is not None and not remaining:
+        session.delete(saved)
+    elif saved is not None:
+        saved.repetitions = state.repetitions
+        saved.interval_days = state.interval_days
+        saved.ease_factor = state.ease_factor
+        saved.last_reviewed_at = state.last_reviewed_at
+        saved.due_at = state.due_at
+    activity = session.scalar(select(StudyActivity).where(
+        StudyActivity.user_id == user.id, StudyActivity.study_date == reviewed_at.date(),
+    ))
+    if activity is not None and activity.cards_reviewed > 0:
+        activity.cards_reviewed -= 1
+    try:
+        session.commit()
+    except (IntegrityError, StaleDataError) as exc:
+        session.rollback()
+        raise HTTPException(409, "Review state changed. Reload before undoing.") from exc
+    return UndoOut(
+        review_id=review_id, flashcard_id=card_id, rating=rating,
+        due_at=state.due_at if remaining else None,
+    )

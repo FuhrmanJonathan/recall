@@ -117,3 +117,30 @@ def test_deleting_a_deck_deletes_its_notes(client, engine, monkeypatch):
         session.delete(session.get(Deck, deck["id"]))
         session.commit()
         assert session.scalars(select(DeckSource)).all() == []
+
+
+def test_appended_lectures_keep_distinct_sources_and_file_privacy(client, engine, monkeypatch):
+    deck = _generate_text_deck(client, monkeypatch)
+    original_id = deck["flashcards"][0]["id"]
+    async def fake_pdf(data, filename, *, focus=None):
+        return [CardDraft(question="What is meiosis?", answer="Division for gametes.",
+                          source_quote="Meiosis produces gametes.", source_page=2)]
+    monkeypatch.setattr(generate, "generate_cards_from_pdf", fake_pdf)
+    added = client.post("/api/flashcards/generate", data={"deck_id": deck["id"]},
+                        files={"file": ("lecture2.pdf", PDF, "application/pdf")})
+    assert added.status_code == 201, added.text
+    new_id = added.json()["flashcards"][-1]["id"]
+    original = client.get(f"/api/flashcards/{original_id}/source").json()
+    assert original["filename"] == "bio.txt" and original["kind"] == "text"
+    source = client.get(f"/api/flashcards/{new_id}/source").json()
+    assert source["filename"] == "lecture2.pdf" and source["page"] == 2
+    assert source["file_url"] == f"/api/flashcards/{new_id}/source/file"
+    assert client.get(source["file_url"]).content == PDF
+    client.post("/api/auth/logout")
+    client.post("/api/auth/signup", json={"email": "other@example.com", "password": "study-password"})
+    assert client.get(source["file_url"]).status_code == 404
+    with Session(engine) as session:
+        from recall_db.models import LectureSource
+        session.delete(session.get(Deck, deck["id"]))
+        session.commit()
+        assert session.scalars(select(LectureSource)).all() == []

@@ -194,6 +194,7 @@ function Study() {
   const [index, setIndex] = useState(0);
   const [flipped, setFlipped] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [lastReview, setLastReview] = useState<{ id: number; rating: Rating; question: string } | null>(null);
   const [saveError, setSaveError] = useState("");
   const [conflict, setConflict] = useState(false);
   useLeaveGuard(false, saving);
@@ -279,14 +280,14 @@ function Study() {
   function back() {
     if (lock.current) return;
     try { sessionStorage.removeItem(sessionKey); } catch { /* Storage may be disabled. */ }
-    setSession(null); setIndex(0); setFlipped(false); setSaveError(""); setConflict(false); reload();
+    setSession(null); setIndex(0); setFlipped(false); setSaveError(""); setConflict(false); setLastReview(null); reload();
   }
   function start(startIndex?: number) {
     const cards = queue.cards.slice(startIndex ?? 0);
     if (!cards.length) return;
     // Opening a particular card still starts there, even with shuffle enabled.
     setSession(selection.shuffle ? startIndex === undefined ? shuffled(cards) : [cards[0], ...shuffled(cards.slice(1))] : cards); setIndex(0); setFlipped(false);
-    setSaveError(""); setConflict(false);
+    setSaveError(""); setConflict(false); setLastReview(null);
     window.scrollTo({ top: 0 });
   }
   const rate = useCallback(async (rating: Rating) => {
@@ -296,11 +297,35 @@ function Study() {
     try {
       const res = await fetch("/api/reviews", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ flashcard_id: card.id, rating }) });
       if (res.status === 409) setConflict(true);
-      await check(res);
+      const saved = await check(res);
+      setLastReview({ id: saved.review_id, rating, question: card.question });
       setFlipped(false); setIndex((value) => value + 1);
     } catch (e) { setSaveError(e instanceof Error ? e.message : "Review not saved. Please try again."); }
     finally { lock.current = false; setSaving(false); }
   }, [session, index, flipped, mode, conflict]);
+
+  // Take back the last rating in this session and show that card again, flipped.
+  const undo = useCallback(async () => {
+    if (!lastReview || index === 0 || mode !== "due" || lock.current) return;
+    lock.current = true; setSaving(true); setSaveError("");
+    try {
+      await check(await fetch(`/api/reviews/${lastReview.id}`, { method: "DELETE" }));
+      setLastReview(null); setConflict(false); setIndex((value) => value - 1); setFlipped(true);
+    } catch (e) { setSaveError(e instanceof Error ? e.message : "Could not undo. Please try again."); setLastReview(null); }
+    finally { lock.current = false; setSaving(false); }
+  }, [lastReview, index, mode]);
+
+  useEffect(() => {
+    if (!lastReview) return;
+    function onKeyDown(event: KeyboardEvent) {
+      if (event.key.toLowerCase() !== "z" || !(event.ctrlKey || event.metaKey) || event.shiftKey || event.altKey) return;
+      if (event.target instanceof Element && event.target.closest("input, textarea, select, [contenteditable]:not([contenteditable='false'])")) return;
+      event.preventDefault();
+      void undo();
+    }
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [lastReview, undo]);
 
   useEffect(() => {
     if (!session?.[index] || !flipped || mode !== "due" || saving || conflict) return;
@@ -325,6 +350,7 @@ function Study() {
         <button disabled={saving} onClick={back} className={btnSecondary + disabled}>← Back to cards</button>
         {card && <div className="flex items-center gap-3"><Link href={`/decks/${card.deck_id}/edit?card=${card.id}&from=study`} className="text-sm font-semibold text-accent hover:underline">Edit card</Link><Link href={`/quiz/edit/${card.id}`} className="rounded-lg border border-gray-200 px-2 py-1 text-xs font-medium text-gray-600 hover:bg-gray-50">Edit quiz</Link></div>}
       </div>
+      {lastReview && mode === "due" && <div className="mt-3 flex justify-end"><button disabled={saving} onClick={() => void undo()} title="Undo (Ctrl+Z)" aria-label={`Undo rating ${lastReview.rating} on the last card`} className="text-sm text-gray-500 hover:text-accent hover:underline disabled:opacity-55">↶ Undo {lastReview.rating}</button></div>}
       <div className="mt-7 flex items-end justify-between gap-4"><h1 className="text-3xl font-semibold">{mode === "due" ? "Review" : "Practice"}</h1><p role="status" aria-live="polite" className="text-sm text-gray-600">{card ? `Card ${index + 1} of ${session.length}` : "Complete"}</p></div>
       {card ? <>
         <Link href={`/decks/${card.deck_id}`} className="mt-3 inline-block text-sm text-gray-600 hover:text-accent">{card.deck_title} ↗</Link>

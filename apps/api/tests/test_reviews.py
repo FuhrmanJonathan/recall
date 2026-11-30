@@ -234,3 +234,42 @@ def test_create_tables_adds_state_table_without_losing_existing_data(tmp_path):
             assert session.scalars(select(CardReviewState)).all() == []
     finally:
         engine.dispose()
+
+
+def undo(client, review_id, token="owner-token"):
+    return client.delete(f"/api/reviews/{review_id}", headers={"cookie": f"{COOKIE_NAME}={token}"})
+
+
+def test_undo_restores_previous_schedule_and_counts(setup, monkeypatch):
+    client, engine, (_, _, card_id) = setup
+    first = post(client, card_id, "Good").json()
+    monkeypatch.setattr(reviews, "_now", lambda: START + timedelta(days=2))
+    second = post(client, card_id, "Again").json()
+    assert undo(client, first["review_id"]).status_code == 409  # not the latest
+    assert undo(client, second["review_id"], token="other-token").status_code == 409
+    response = undo(client, second["review_id"])
+    assert response.status_code == 200
+    assert reviews._stored_utc(datetime.fromisoformat(response.json()["due_at"])) == reviews._stored_utc(datetime.fromisoformat(first["due_at"]))
+    with Session(engine) as session:
+        state = session.get(CardReviewState, (1, card_id))
+        assert (state.repetitions, state.interval_days) == (first["repetitions"], first["interval_days"])
+        assert session.scalar(select(StudyActivity.cards_reviewed).where(StudyActivity.study_date == (START + timedelta(days=2)).date())) == 0
+        assert len(session.scalars(select(Review)).all()) == 1
+    # The card can be rated again right away, as before the misclick.
+    assert post(client, card_id, "Good").status_code == 201
+
+
+def test_undo_first_review_makes_card_new_again(setup):
+    client, engine, (_, _, card_id) = setup
+    review_id = post(client, card_id, "Easy").json()["review_id"]
+    assert undo(client, review_id).status_code == 200
+    assert undo(client, review_id).status_code == 409
+    with Session(engine) as session:
+        assert session.get(CardReviewState, (1, card_id)) is None
+
+
+def test_old_answers_cannot_be_undone(setup, monkeypatch):
+    client, _, (_, _, card_id) = setup
+    review_id = post(client, card_id).json()["review_id"]
+    monkeypatch.setattr(reviews, "_now", lambda: START + timedelta(hours=2))
+    assert undo(client, review_id).status_code == 409

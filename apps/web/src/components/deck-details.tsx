@@ -1,7 +1,9 @@
 "use client";
 
+import DeckCommunity from "@/components/deck-community";
 import Link from "next/link";
 import { useEffect, useState } from "react";
+import { useRouter } from "next/navigation";
 import { RequireAuth } from "@/components/auth";
 import { Card, btnPrimary, btnSecondary } from "@/components/ui";
 import type { CardImage } from "@/components/card-image";
@@ -30,8 +32,25 @@ function Details({ deckId }: { deckId: string }) {
   const [subject, setSubject] = useState("");
   const [sharingLoading, setSharingLoading] = useState(true);
   const [savingSharing, setSavingSharing] = useState(false);
+  const [published, setPublished] = useState(false);
   const [sharingMessage, setSharingMessage] = useState("");
   const [sharingError, setSharingError] = useState("");
+  const router = useRouter();
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState("");
+
+  async function deleteDeck() {
+    setDeleting(true); setDeleteError("");
+    try {
+      const res = await fetch(`/api/decks/${encodeURIComponent(deckId)}`, { method: "DELETE", credentials: "include" });
+      if (!res.ok && res.status !== 404) throw new Error("Could not delete this deck. Please try again.");
+      router.push("/decks");
+    } catch (e) {
+      setDeleteError(e instanceof Error ? e.message : "Could not delete this deck.");
+      setDeleting(false);
+    }
+  }
 
   useEffect(() => {
     const controller = new AbortController();
@@ -69,7 +88,7 @@ function Details({ deckId }: { deckId: string }) {
         const data = await response.json();
 
         if (!controller.signal.aborted) {
-          setIsPublic(data.is_public);
+          setIsPublic(data.is_public); setPublished(data.is_public);
           setDescription(data.description);
           setSubject(data.subject);
         }
@@ -119,6 +138,7 @@ function Details({ deckId }: { deckId: string }) {
         );
       }
 
+      setPublished(isPublic);
       setSharingMessage("Sharing settings saved!");
     } catch (e) {
       setSharingError(
@@ -141,7 +161,7 @@ function Details({ deckId }: { deckId: string }) {
     <div className="mt-6 rounded-2xl border border-blue-100 bg-feature p-6 sm:p-9">
       <div className="flex flex-wrap items-start justify-between gap-6">
         <div className="min-w-0 max-w-2xl"><h1 className="mt-3 break-words text-3xl font-semibold leading-tight tracking-tight sm:text-4xl">{deck.title}</h1><p className="mt-4 text-base text-gray-700">{deck.flashcards.length} flashcards {flagged > 0 && <><span className="mx-2 text-gray-500">·</span>{flagged} need checking</>}</p></div>
-        <div className="flex flex-wrap gap-3"><a href={`/api/csv/decks/${deck.id}/export`} className={btnSecondary}>Export CSV</a><Link href={`/decks/${deck.id}/edit`} className={btnSecondary}>Edit deck</Link>{deck.flashcards.length > 0 && <Link href={`/cards?deck=${deck.id}`} className={btnPrimary}>Study this deck →</Link>}</div>
+        <div className="flex flex-wrap gap-3"><Link href={`/decks?add_notes=${deck.id}`} className={btnSecondary}>Add notes to this deck</Link><a href={`/api/csv/decks/${deck.id}/export`} className={btnSecondary}>Export CSV</a><Link href={`/decks/${deck.id}/edit`} className={btnSecondary}>Edit deck</Link>{deck.flashcards.length > 0 && <Link href={`/cards?deck=${deck.id}`} className={btnPrimary}>Study this deck →</Link>}</div>
       </div>
     </div>
 
@@ -216,6 +236,23 @@ function Details({ deckId }: { deckId: string }) {
         {sharingError}
       </p>
     )}
+  </Card>
+
+    {published && <Card className="mt-6 p-6"><DeckCommunity key={deck.id} deckId={deck.id} /></Card>}
+
+  <Card className="mt-6 p-6">
+    <h2 className="text-xl font-semibold">Delete deck</h2>
+    {!confirmDelete ? <>
+      <p className="mt-2 text-sm text-gray-600">Removes this deck, its cards, and their review history.</p>
+      <button onClick={() => { setConfirmDelete(true); setDeleteError(""); }} className="mt-4 rounded-xl border border-red-200 px-4 py-2.5 text-sm font-semibold text-red-700 hover:bg-red-50">Delete deck</button>
+    </> : <div role="alert" className="mt-3 rounded-xl border border-red-200 bg-red-50 p-4">
+      <p className="text-sm text-red-900">Delete “{deck.title}” and its {deck.flashcards.length} {deck.flashcards.length === 1 ? "card" : "cards"}? This can’t be undone.</p>
+      <div className="mt-3 flex flex-wrap gap-3">
+        <button disabled={deleting} onClick={() => void deleteDeck()} className="rounded-xl bg-red-700 px-4 py-2.5 text-sm font-semibold text-white hover:bg-red-800 disabled:opacity-60">{deleting ? "Deleting…" : "Yes, delete it"}</button>
+        <button disabled={deleting} onClick={() => setConfirmDelete(false)} className={btnSecondary}>Cancel</button>
+      </div>
+    </div>}
+    {deleteError && <p role="alert" className="mt-3 text-sm text-red-700">{deleteError}</p>}
   </Card>
 
     <div className="mb-5 mt-10 flex flex-wrap items-end justify-between gap-4">
