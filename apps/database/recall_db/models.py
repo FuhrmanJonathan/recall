@@ -21,11 +21,57 @@ class User(TimestampMixin, Base):
     email: Mapped[str] = mapped_column(String(320), unique=True, index=True)
     password_hash: Mapped[str] = mapped_column(String(255))
 
+    profile: Mapped["UserProfile | None"] = relationship(
+        back_populates="user",
+        uselist=False,
+        cascade="all, delete-orphan",
+    )
+
     decks: Mapped[list["Deck"]] = relationship(
         back_populates="owner", cascade="all, delete-orphan"
     )
     sessions: Mapped[list["AuthSession"]] = relationship(
         back_populates="user", cascade="all, delete-orphan"
+    )
+
+class UserProfile(Base):
+
+    __tablename__ = "user_profiles"
+
+    user_id: Mapped[int] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+
+    username: Mapped[str] = mapped_column(
+        String(30),
+        unique=True,
+        index=True,
+        nullable=False,
+    )
+
+    display_name: Mapped[str] = mapped_column(
+        String(100),
+        default="",
+        server_default="",
+        nullable=False,
+    )
+
+    bio: Mapped[str] = mapped_column(
+        Text,
+        default="",
+        server_default="",
+        nullable=False,
+    )
+
+    avatar_url: Mapped[str | None] = mapped_column(
+        String(500),
+        nullable=True,
+    )
+
+    user: Mapped["User"] = relationship(
+        "User",
+        back_populates="profile",
     )
 
 
@@ -316,3 +362,19 @@ class CardImage(TimestampMixin, Base):
     side: Mapped[str] = mapped_column(String(10), default="question")
     content_type: Mapped[str] = mapped_column(String(50))  # image/png, etc.
     data: Mapped[bytes] = mapped_column(LargeBinary, deferred=True)
+
+class UserAvatar(Base):
+    __tablename__ = "user_avatars"
+
+    user_id: Mapped[int] = mapped_column(
+        ForeignKey("user_profiles.user_id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+
+    content_type: Mapped[str] = mapped_column(
+        String(50), nullable=False
+    )
+
+    data: Mapped[bytes] = mapped_column(
+        LargeBinary, nullable=False
+    )
