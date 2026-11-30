@@ -3,14 +3,14 @@
 
 import re
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.deps import get_current_user, get_session
-from recall_db.models import Deck, User, UserProfile
+from recall_db.models import Deck, Flashcard, User, UserProfile
 
 router = APIRouter(prefix="/api", tags=["profiles"])
 
@@ -196,3 +196,86 @@ def get_public_profile(
         raise HTTPException(404, "Profile not found.")
 
     return build_profile_response(session, profile)
+
+
+# Discovery endpoints power the two tabs within Explore.
+# Anonymous users may browse profiles and public deck metadata; private decks
+# and account email addresses are never included.
+
+class UserSearchResult(BaseModel):
+    username: str
+    display_name: str
+    bio: str
+    avatar_url: str | None
+    public_deck_count: int
+
+
+class DiscoverDeck(ProfileDeck):
+    creator_username: str | None
+    creator_display_name: str | None
+    creator_avatar_url: str | None
+
+
+@router.get("/discover/users", response_model=list[UserSearchResult])
+def discover_users(
+    q: str = Query(default="", max_length=100),
+    session: Session = Depends(get_session),
+):
+    term = q.strip().lstrip("@").lower()
+    count_subquery = (
+        select(Deck.user_id, func.count(Deck.id).label("total"))
+        .where(Deck.is_public.is_(True))
+        .group_by(Deck.user_id)
+        .subquery()
+    )
+    stmt = (
+        select(UserProfile, func.coalesce(count_subquery.c.total, 0))
+        .outerjoin(count_subquery, count_subquery.c.user_id == UserProfile.user_id)
+    )
+    if term:
+        pattern = "%" + term.replace("%", r"\%").replace("_", r"\_") + "%"
+        stmt = stmt.where(
+            UserProfile.username.ilike(pattern, escape="\\") |
+            UserProfile.display_name.ilike(pattern, escape="\\")
+        )
+    rows = session.execute(stmt.order_by(UserProfile.username).limit(50)).all()
+    return [UserSearchResult(
+        username=profile.username,
+        display_name=profile.display_name,
+        bio=profile.bio,
+        avatar_url=profile.avatar_url,
+        public_deck_count=count,
+    ) for profile, count in rows]
+
+
+@router.get("/discover/decks", response_model=list[DiscoverDeck])
+def discover_decks(
+    q: str = Query(default="", max_length=100),
+    session: Session = Depends(get_session),
+):
+    stmt = (
+        select(
+            Deck.id, Deck.title, Deck.description, Deck.subject,
+            func.count(Flashcard.id).label("card_count"),
+            UserProfile.username.label("creator_username"),
+            UserProfile.display_name.label("creator_display_name"),
+            UserProfile.avatar_url.label("creator_avatar_url"),
+        )
+        .outerjoin(Flashcard, Flashcard.deck_id == Deck.id)
+        .outerjoin(UserProfile, UserProfile.user_id == Deck.user_id)
+        .where(Deck.is_public.is_(True))
+        .group_by(Deck.id, Deck.title, Deck.description, Deck.subject,
+                  UserProfile.username, UserProfile.display_name, UserProfile.avatar_url)
+    )
+    term = q.strip()
+    if term:
+        pattern = "%" + term.replace("%", r"\%").replace("_", r"\_") + "%"
+        stmt = stmt.where(
+            Deck.title.ilike(pattern, escape="\\") |
+            Deck.description.ilike(pattern, escape="\\") |
+            Deck.subject.ilike(pattern, escape="\\") |
+            UserProfile.username.ilike(pattern, escape="\\") |
+            UserProfile.display_name.ilike(pattern, escape="\\")
+        )
+    return [DiscoverDeck(**dict(row._mapping)) for row in
+            session.execute(stmt.order_by(Deck.created_at.desc(), Deck.id.desc()).limit(100))]

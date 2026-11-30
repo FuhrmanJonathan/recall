@@ -35,7 +35,6 @@ class User(TimestampMixin, Base):
     )
 
 class UserProfile(Base):
-    """Public-facing profile information for a Recall user."""
 
     __tablename__ = "user_profiles"
 
@@ -49,6 +48,30 @@ class UserProfile(Base):
         unique=True,
         index=True,
         nullable=False,
+    )
+
+    display_name: Mapped[str] = mapped_column(
+        String(100),
+        default="",
+        server_default="",
+        nullable=False,
+    )
+
+    bio: Mapped[str] = mapped_column(
+        Text,
+        default="",
+        server_default="",
+        nullable=False,
+    )
+
+    avatar_url: Mapped[str | None] = mapped_column(
+        String(500),
+        nullable=True,
+    )
+
+    user: Mapped["User"] = relationship(
+        "User",
+        back_populates="profile",
     )
 
 

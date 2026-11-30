@@ -37,8 +37,9 @@ function LoginForm() {
       if (res.ok) {
         await refresh();
         router.push(destination);
-      } else {
-        setError(res.status === 401 ? "Invalid email or password." : "Could not log in right now. Please try again.");
+ }    else {
+        console.error("Login failed with HTTP status:", res.status);
+        setError(`Login failed (HTTP ${res.status}).`);
       }
     } catch {
       setError("Couldn't reach the server. Please try again.");
