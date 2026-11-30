@@ -48,6 +48,8 @@ function LoginForm() {
     }
   }
 
+  const [showPassword, setShowPassword] = useState(false);
+
   return (
     <AuthCard title="Log in" subtitle="Welcome back. Pick up where you left off.">
       {params.get("exists") && (
@@ -61,8 +63,15 @@ function LoginForm() {
         <input id="login-email" disabled={busy} name="email" type="email" required autoComplete="email"
                placeholder="Email" className={inputClass} />
         <label htmlFor="login-password" className="text-sm font-semibold">Password</label>
-        <input id="login-password" disabled={busy} name="password" type="password" required autoComplete="current-password"
-               placeholder="Password" className={inputClass} />
+        <div className="relative">
+          <input id="login-password" disabled={busy} name="password" type={showPassword ? "text" : "password"} required autoComplete="current-password"
+                 placeholder="Password" className={`${inputClass} pr-20`} />
+          <button type="button" disabled={busy} aria-controls="login-password" aria-label={showPassword ? "Hide password" : "Show password"}
+                  onClick={() => setShowPassword(value => !value)}
+                  className="absolute inset-y-0 right-0 px-3 text-sm font-medium text-accent">
+            {showPassword ? "Hide" : "Show"}
+          </button>
+        </div>
         <Link href="/reset-password" className="self-end text-sm font-medium text-accent underline underline-offset-2">
           Forgot password?
         </Link>

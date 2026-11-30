@@ -114,6 +114,9 @@ function HeatMap() {
             <div
               key={i}
               title={`${count} cards reviewed`}
+              aria-label={`${count} cards reviewed`}
+              tabIndex={0}
+              className="group relative focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
               style={{
                 width: "100%",
                 aspectRatio: "1",
@@ -126,9 +129,21 @@ function HeatMap() {
               }}
             >
               {i + 1}
+              <span aria-hidden="true" className="pointer-events-none absolute bottom-full left-1/2 z-10 mb-2 -translate-x-1/2 whitespace-nowrap rounded-md bg-gray-900 px-2 py-1 text-xs font-medium text-white opacity-0 shadow transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100">
+                {count} {count === 1 ? "card" : "cards"} reviewed
+              </span>
             </div>
           );
         })}
+      </div>
+      <div role="group" aria-label="Study activity legend" className="mt-4 flex flex-wrap items-center gap-x-4 gap-y-2 text-xs text-gray-600">
+        <span className="font-medium">Cards reviewed:</span>
+        {[["0", "#e5e7eb"], ["1-10", "#C4D9E8"], ["11-25", "#8FB8D4"], ["26-50", "#4682B4"], ["51+", "#254F75"]].map(([label, color]) => (
+          <span key={label} className="inline-flex items-center gap-1.5">
+            <span aria-hidden="true" className="h-3 w-3 rounded-sm" style={{ backgroundColor: color }} />
+            {label}
+          </span>
+        ))}
       </div>
       {error && <p role="alert" className="mt-3 text-sm text-red-600">{error}</p>}
     </Card>

@@ -14,6 +14,7 @@ function SignUpForm() {
   const { refresh } = useAuth();
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const [showPassword, setShowPassword] = useState(false);
 
   async function onSubmit(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
@@ -56,9 +57,16 @@ function SignUpForm() {
         <input id="signup-email" disabled={busy} name="email" type="email" required autoComplete="email"
                placeholder="Email" className={inputClass} />
         <label htmlFor="signup-password" className="text-sm font-semibold">Password (at least 5 characters)</label>
-        <input id="signup-password" disabled={busy} name="password" type="password" required minLength={5}
-               autoComplete="new-password"
-               placeholder="Password (5+ characters)" className={inputClass} />
+        <div className="relative">
+          <input id="signup-password" disabled={busy} name="password" type={showPassword ? "text" : "password"} required minLength={5}
+                 autoComplete="new-password"
+                 placeholder="Password (5+ characters)" className={`${inputClass} pr-20`} />
+          <button type="button" disabled={busy} aria-controls="signup-password" aria-label={showPassword ? "Hide password" : "Show password"}
+                  onClick={() => setShowPassword(value => !value)}
+                  className="absolute inset-y-0 right-0 px-3 text-sm font-medium text-accent">
+            {showPassword ? "Hide" : "Show"}
+          </button>
+        </div>
         <button type="submit" disabled={busy} className={submitClass}>
           {busy ? "Creating account…" : "Sign up"}
         </button>
