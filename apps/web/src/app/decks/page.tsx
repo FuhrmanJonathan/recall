@@ -6,6 +6,7 @@ import { useEffect, useRef, useState, type FormEvent } from "react";
 import { useLeaveGuard } from "@/components/use-leave-guard";
 import { RequireAuth } from "@/components/auth";
 import { Card, btnPrimary, btnSecondary } from "@/components/ui";
+import { GenerationProgress, type GenerationJob } from "@/components/generation-progress";
 import { csvActionLabel, csvFileError, type CsvPreview } from "@/lib/csv-transfer";
 
 import { groupStudyHref } from "@/lib/study-selection";
@@ -39,6 +40,8 @@ function Library() {
   const [createError, setCreateError] = useState("");
   const [message, setMessage] = useState("");
   const [csvPreview, setCsvPreview] = useState<CsvPreview | null>(null);
+  const [job, setJob] = useState<GenerationJob | null>(null);
+  const [jobTagging, setJobTagging] = useState(false);
   useLeaveGuard(false, busy || groupBusy);
   const lock = useRef(false);
   const titleRef = useRef<HTMLInputElement>(null);
@@ -99,16 +102,21 @@ function Library() {
       }
     }
     lock.current = true; setBusy(true); setCreateError(""); setMessage(""); setUpdatedDeck(null);
+    const generationFailed = existing ? "Could not generate cards right now. Your existing deck is unchanged and your file is still selected. Try again." : "Could not generate cards right now. Your file is still selected. Try again, or choose Write cards to create your deck yourself.";
     try {
-      const endpoint = mode === "manual" ? "/api/decks" : mode === "generate" ? "/api/flashcards/generate" : mode === "notes" ? "/api/notes" : csvPreview ? "/api/csv/import" : "/api/csv/preview";
+      const endpoint = mode === "manual" ? "/api/decks" : mode === "generate" ? "/api/flashcards/generate/jobs" : mode === "notes" ? "/api/notes" : csvPreview ? "/api/csv/import" : "/api/csv/preview";
       const res = await fetch(endpoint, mode === "manual" ? {
         method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ title, group_id: newDeckGroup ? Number(newDeckGroup) : null }),
       } : { method: "POST", body });
-      const result = await res.json().catch(() => ({}));
+      let result = await res.json().catch(() => ({}));
       if (!res.ok) {
         if (res.status === 401) throw new Error("Your session expired. Log in again in another tab, then retry; your form is still here.");
-        if (mode === "generate" && res.status >= 500) throw new Error(existing ? "Could not generate cards right now. Your existing deck is unchanged and your file is still selected. Try again." : "Could not generate cards right now. Your file is still selected. Try again, or choose Write cards to create your deck yourself.");
+        if (mode === "generate" && res.status >= 500) throw new Error(generationFailed);
         throw new Error(typeof result.detail === "string" ? result.detail : "Could not save. Your form is still here; please try again.");
+      }
+      if (mode === "generate") {
+        result = await waitForGeneration(result as GenerationJob, body.get("tag_mode") ? true : false, generationFailed);
+        if (existing) void refreshNotes();
       }
       if (mode === "csv" && !csvPreview) { setCsvPreview(result); return; }
       if (mode === "csv") { router.push(`/decks/${result.id}`); return; }
@@ -121,7 +129,37 @@ function Library() {
       setNotes((current) => [result, ...current]); form.reset(); setOpen(false);
       setMessage("Notes saved. This keeps the original file; it does not create flashcards.");
     } catch (e) { setCreateError(e instanceof Error ? e.message : "Could not save. Please try again."); }
-    finally { lock.current = false; setBusy(false); }
+    finally { lock.current = false; setBusy(false); setJob(null); }
+  }
+
+  // Generation runs as a background job on the API; poll it so long decks never time out.
+  async function waitForGeneration(started: GenerationJob, tagging: boolean, failedMessage: string) {
+    let current = started;
+    let misses = 0;
+    setJobTagging(tagging); setJob(current);
+    while (current.status === "running") {
+      await new Promise(resolve => setTimeout(resolve, 1500));
+      let res: Response | null = null;
+      try { res = await fetch(`/api/flashcards/generate/jobs/${current.id}`, { cache: "no-store" }); } catch { res = null; }
+      if (res?.status === 401) throw new Error("Your session expired. Log in again in another tab; your deck will still appear in My Decks when it's done.");
+      if (res?.status === 404) throw new Error("Lost track of this generation (the server may have restarted). Refresh My Decks in a minute to check for your deck, or try again.");
+      if (!res?.ok) {
+        if (++misses >= 20) throw new Error("Lost connection while generating. Your deck may still appear in My Decks shortly; refresh to check.");
+        continue;
+      }
+      misses = 0;
+      current = await res.json();
+      setJob(current);
+    }
+    if (current.status === "failed") throw new Error((current.error_status ?? 500) >= 500 ? failedMessage : current.error ?? failedMessage);
+    return current.result ?? {};
+  }
+
+  async function refreshNotes() {
+    try {
+      const res = await fetch("/api/notes", { cache: "no-store" });
+      if (res.ok) setNotes(await res.json());
+    } catch { /* the list refreshes on the next load */ }
   }
 
   async function changeGroup(deckId?: number, value?: string) {
@@ -188,7 +226,8 @@ function Library() {
         </div>}
         {createError && <p role="alert" className="rounded-lg bg-red-50 p-3 text-sm text-red-800">{createError}</p>}
         <button disabled={busy || (mode === "generate" && (!generation?.configured || loading || !!error))} className={btnPrimary}>{mode === "csv" ? csvActionLabel(csvPreview, busy) : busy ? mode === "generate" ? "Generating your cards…" : "Saving…" : mode === "manual" ? "Create deck & add cards →" : mode === "notes" ? "Save notes" : targetDeck ? "Generate & add cards →" : "Generate & review cards →"}</button>
-        {busy && <p role="status" className="text-sm text-gray-600">{mode === "generate" ? "This may take a little while. Keep this page open; your deck will open when it’s ready." : "Keep this page open while your changes are saved."}</p>}
+        {busy && mode === "generate" && job && <GenerationProgress job={job} tagging={jobTagging} />}
+        {busy && !(mode === "generate" && job) && <p role="status" className="text-sm text-gray-600">{mode === "generate" ? "Uploading your notes…" : "Keep this page open while your changes are saved."}</p>}
       </form>
     </Card>}
     {message && <p role="status" className="mt-5 rounded-xl bg-emerald-50 p-4 text-sm text-emerald-900">{message}{updatedDeck && <Link href={`/decks/${updatedDeck}/edit`} className="ml-2 font-semibold underline">Review cards →</Link>}</p>}
@@ -218,7 +257,7 @@ function Library() {
       {!sections.length && <Card className="p-7"><p className="text-gray-600">No groups or decks match this search.</p><button onClick={() => setQuery("")} className={`mt-4 ${btnSecondary}`}>Clear search</button></Card>}
       <h2 className="mb-4 mt-9 text-xl font-semibold">Saved notes <span className="font-normal text-gray-600">({visibleNotes.length})</span></h2>
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">{visibleNotes.map((note) => <Card key={note.id} className="p-6"><h3 className="break-words text-lg font-semibold">{note.title}</h3><p className="mt-2 text-sm text-gray-600">Original file · {new Date(note.created_at).toLocaleDateString()}</p><a href={`/api/notes/${note.id}/download`} className="mt-5 block border-t border-gray-100 pt-4 text-sm font-semibold text-accent hover:underline">Download notes →</a></Card>)}</div>
-      {!visibleNotes.length && <p className="text-base text-gray-600">{query ? "No notes match this search." : "No saved notes yet. Choose Save notes only when creating a deck to keep an original file here."}</p>}
+      {!visibleNotes.length && <p className="text-base text-gray-600">{query ? "No notes match this search." : "No saved notes yet. Notes you generate a deck from, or save with Save notes only, appear here."}</p>}
     </>}
   </section>;
 }
