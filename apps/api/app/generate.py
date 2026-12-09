@@ -1,7 +1,14 @@
 """Upload notes -> extract text (if needed) -> OpenAI flashcards -> save as a Deck."""
 
+import asyncio
+import logging
+import math
 import os
+import time
+import uuid
 import zlib
+from collections.abc import Callable
+from dataclasses import dataclass, field
 from pathlib import PurePath
 from typing import Annotated, Any
 
@@ -9,7 +16,7 @@ from fastapi import APIRouter, Depends, Form, HTTPException, Response, UploadFil
 from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator
 from sqlalchemy import func, select, update
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, sessionmaker
 
 from app import config
 from app.deps import get_current_user, get_session
@@ -33,9 +40,10 @@ from app.flashcards import (
     normalize_focus,
 )
 from app.text import clean_text
-from recall_db.models import COLORS, CardTag, Deck, DeckGroup, DeckLabel, DeckSource, Flashcard, LectureSource, User
+from recall_db.models import COLORS, CardTag, Deck, DeckGroup, DeckLabel, DeckSource, Flashcard, LectureSource, NoteUpload, User
 
 router = APIRouter(prefix="/api")
+logger = logging.getLogger(__name__)
 
 # Both tag modes put tags on CARDS (app.autotag: clusters named by the LLM).
 # "general" -> fewer, section-level tags; "specific" -> more, narrower concept tags.
@@ -160,25 +168,20 @@ def generation_status(user: User = Depends(get_current_user)) -> dict[str, bool]
     return {"configured": configured, "images_available": configured}
 
 
-@router.post("/flashcards/generate", status_code=201)
-async def generate_flashcards(
-    file: UploadFile,
-    title: str | None = Form(default=None),
-    focus: str | None = Form(default=None, max_length=config.MAX_FOCUS_CHARS),
-    tag_mode: str | None = Form(default=None),
-    deck_id: int | None = Form(default=None, gt=0),
-    group_id: int | None = Form(default=None, gt=0),
-    session: Session = Depends(get_session),
-    user: User = Depends(get_current_user),
-) -> GeneratedDeckOut:
-    """Turn an uploaded file of class notes into a saved deck of flashcards.
+@dataclass
+class _Upload:
+    kind: SourceKind
+    filename: str
+    data: bytes
+    text: str | None
+    mode: str | None
 
-    ``focus`` is optional free text (e.g. "DNA replication") telling the generator which
-    topic to put extra emphasis on. ``tag_mode`` is optional too: ``"general"`` tags each
-    card with 1-2 section-level topics (about one tag per 10 cards), ``"specific"`` with
-    1-3 narrower concepts (about one tag per 5 cards). Either way a tag covers at least
-    3-4 cards once the deck is big enough. Leave it out for no tags.
-    """
+
+async def _read_upload(
+    file: UploadFile, tag_mode: str | None, deck_id: int | None, group_id: int | None,
+    session: Session, user: User,
+) -> _Upload:
+    """Validate the request and read the file. Fast checks only; no AI calls."""
     if deck_id is not None and group_id is not None:
         raise HTTPException(422, "Choose an existing deck or a group for a new deck.")
     if group_id is not None:
@@ -208,9 +211,24 @@ async def generate_flashcards(
         raise HTTPException(
             status_code=413, detail=f"File is too large (max {limit // 1_000_000} MB)."
         )
-
     try:
         text = await _notes_text(kind, data)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return _Upload(kind, filename, data, text, mode)
+
+
+async def _build_deck(
+    session: Session, user: User, upload: _Upload, *, title: str | None, focus: str | None,
+    deck_id: int | None, group_id: int | None,
+    progress: Callable[[str], None] = lambda stage: None,
+) -> GeneratedDeckOut:
+    """Generate cards (slow: AI), tag them, save the deck, and keep the notes file."""
+    kind, filename, data, text, mode = (
+        upload.kind, upload.filename, upload.data, upload.text, upload.mode
+    )
+    progress("generating")
+    try:
         cards = await _make_cards(kind, filename, data, normalize_focus(focus), text=text)
     except GenerationError as exc:
         raise HTTPException(status_code=502, detail=str(exc))
@@ -222,9 +240,18 @@ async def generate_flashcards(
 
     deck_title = (title or PurePath(filename).stem or "Untitled deck").strip()[:200]
     # Tagging runs after generation: cluster the cards, then name the clusters.
-    tags = await auto_tag(cards, mode, subject=deck_title) if mode else None
+    tags = None
+    if mode:
+        progress("tagging")
+        tags = await auto_tag(cards, mode, subject=deck_title)
 
+    progress("saving")
     source = _deck_source(kind, filename, data, text)
+    # Keep the original upload in Saved notes too; it is committed with the deck.
+    session.add(NoteUpload(
+        user_id=user.id, title=deck_title,
+        filename=PurePath(filename).name[:255] or "notes", data=data,
+    ))
     if deck_id is None:
         deck = await run_in_threadpool(
             _save_deck, session, user, deck_title, cards, mode, tags, source, group_id
@@ -236,6 +263,140 @@ async def generate_flashcards(
         )
     return GeneratedDeckOut(**_deck_out(deck).model_dump(), source=kind.value,
                             added_count=added, skipped_count=skipped)
+
+
+@router.post("/flashcards/generate", status_code=201)
+async def generate_flashcards(
+    file: UploadFile,
+    title: str | None = Form(default=None),
+    focus: str | None = Form(default=None, max_length=config.MAX_FOCUS_CHARS),
+    tag_mode: str | None = Form(default=None),
+    deck_id: int | None = Form(default=None, gt=0),
+    group_id: int | None = Form(default=None, gt=0),
+    session: Session = Depends(get_session),
+    user: User = Depends(get_current_user),
+) -> GeneratedDeckOut:
+    """Turn an uploaded file of class notes into a saved deck of flashcards.
+
+    ``focus`` is optional free text (e.g. "DNA replication") telling the generator which
+    topic to put extra emphasis on. ``tag_mode`` is optional too: ``"general"`` tags each
+    card with 1-2 section-level topics (about one tag per 10 cards), ``"specific"`` with
+    1-3 narrower concepts (about one tag per 5 cards). Either way a tag covers at least
+    3-4 cards once the deck is big enough. Leave it out for no tags.
+    """
+    upload = await _read_upload(file, tag_mode, deck_id, group_id, session, user)
+    return await _build_deck(session, user, upload, title=title, focus=focus,
+                             deck_id=deck_id, group_id=group_id)
+
+
+# --- Background generation jobs ------------------------------------------------------
+# Generation can take longer than the frontend proxy allows for one request, so the web app
+# starts a job and polls it. Jobs live in this process's memory for an hour.
+
+_JOB_TTL_SECONDS = 3600
+
+
+@dataclass
+class _Job:
+    user_id: int
+    estimate_seconds: int
+    id: str = field(default_factory=lambda: uuid.uuid4().hex)
+    started: float = field(default_factory=time.monotonic)
+    finished: float | None = None
+    status: str = "running"  # running | done | failed
+    stage: str = "reading"   # reading | generating | tagging | saving
+    result: dict | None = None
+    error: str | None = None
+    error_status: int | None = None
+
+
+_JOBS: dict[str, _Job] = {}
+_TASKS: set[asyncio.Task] = set()
+
+
+def _estimate_seconds(upload: _Upload) -> int:
+    """A rough guess for the progress bar; the UI copes when it runs over."""
+    if upload.text is not None:
+        chunks = max(1, math.ceil(len(upload.text) / config.GENERATION_CHUNK_CHARS))
+        waves = math.ceil(chunks / max(1, config.MAX_CONCURRENT_REQUESTS))
+        seconds = 20 + 25 * waves
+    elif upload.kind is SourceKind.PDF:
+        seconds = min(240, 35 + 12 * len(upload.data) // 1_000_000)
+    else:
+        seconds = 30
+    if upload.mode:
+        seconds += 25
+    return seconds + 5
+
+
+def _job_out(job: _Job) -> dict[str, Any]:
+    end = job.finished if job.finished is not None else time.monotonic()
+    return {
+        "id": job.id, "status": job.status, "stage": job.stage,
+        "elapsed_seconds": round(end - job.started, 1),
+        "estimate_seconds": job.estimate_seconds,
+        "result": job.result, "error": job.error, "error_status": job.error_status,
+    }
+
+
+def _prune_jobs() -> None:
+    cutoff = time.monotonic() - _JOB_TTL_SECONDS
+    for job_id in [j.id for j in _JOBS.values() if j.finished is not None and j.finished < cutoff]:
+        _JOBS.pop(job_id, None)
+
+
+async def _run_job(job: _Job, factory: sessionmaker, upload: _Upload, **options: Any) -> None:
+    def progress(stage: str) -> None:
+        job.stage = stage
+
+    try:
+        with factory() as session:
+            user = session.get(User, job.user_id)
+            if user is None:
+                raise HTTPException(401, "Please log in.")
+            result = await _build_deck(session, user, upload, progress=progress, **options)
+        job.result = result.model_dump(mode="json")
+        job.status = "done"
+    except HTTPException as exc:
+        job.status, job.error, job.error_status = "failed", str(exc.detail), exc.status_code
+    except Exception:
+        logger.exception("Flashcard generation job %s failed", job.id)
+        job.status, job.error, job.error_status = "failed", "Could not generate cards right now.", 500
+    finally:
+        job.finished = time.monotonic()
+
+
+@router.post("/flashcards/generate/jobs", status_code=202)
+async def start_generation_job(
+    file: UploadFile,
+    title: str | None = Form(default=None),
+    focus: str | None = Form(default=None, max_length=config.MAX_FOCUS_CHARS),
+    tag_mode: str | None = Form(default=None),
+    deck_id: int | None = Form(default=None, gt=0),
+    group_id: int | None = Form(default=None, gt=0),
+    session: Session = Depends(get_session),
+    user: User = Depends(get_current_user),
+) -> dict[str, Any]:
+    """Same inputs as POST /flashcards/generate, but returns a job to poll right away."""
+    upload = await _read_upload(file, tag_mode, deck_id, group_id, session, user)
+    _prune_jobs()
+    job = _Job(user_id=user.id, estimate_seconds=_estimate_seconds(upload))
+    _JOBS[job.id] = job
+    factory = sessionmaker(bind=session.get_bind(), autoflush=False, expire_on_commit=False)
+    task = asyncio.create_task(_run_job(
+        job, factory, upload, title=title, focus=focus, deck_id=deck_id, group_id=group_id,
+    ))
+    _TASKS.add(task)
+    task.add_done_callback(_TASKS.discard)
+    return _job_out(job)
+
+
+@router.get("/flashcards/generate/jobs/{job_id}")
+def get_generation_job(job_id: str, user: User = Depends(get_current_user)) -> dict[str, Any]:
+    job = _JOBS.get(job_id)
+    if job is None or job.user_id != user.id:
+        raise HTTPException(404, "This generation job is no longer available. Check My Decks.")
+    return _job_out(job)
 
 
 @router.get("/decks/{deck_id}")
