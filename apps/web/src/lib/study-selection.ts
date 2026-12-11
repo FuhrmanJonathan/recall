@@ -1,5 +1,5 @@
 export type StudySelection = { deckIds: string[]; tags: string[]; size: number; shuffle: boolean };
-export const defaultSelection: StudySelection = { deckIds: [], tags: [], size: 20, shuffle: false };
+export const defaultSelection: StudySelection = { deckIds: [], tags: [], size: 20, shuffle: true };
 
 export function readSelection(value: unknown): StudySelection {
   if (!value || typeof value !== "object") return { ...defaultSelection };
@@ -8,7 +8,8 @@ export function readSelection(value: unknown): StudySelection {
     deckIds: Array.isArray(s.deckIds) ? [...new Set(s.deckIds.filter((id): id is string => typeof id === "string" && /^[1-9]\d*$/.test(id) && Number.isSafeInteger(Number(id))))].slice(0, 50) : [],
     tags: Array.isArray(s.tags) ? [...new Set(s.tags.filter((tag): tag is string => typeof tag === "string" && !!tag.trim() && tag.length <= 40 && !tag.includes(",")))].slice(0, 30) : [],
     size: Number.isInteger(s.size) && s.size! >= 1 && s.size! <= 100 ? s.size! : 20,
-    shuffle: s.shuffle === true,
+    // Shuffle is on unless the student turned it off.
+    shuffle: s.shuffle !== false,
   };
 }
 
@@ -29,7 +30,7 @@ export function selectionParams(selection: StudySelection): URLSearchParams {
   selection.deckIds.forEach(id => params.append("deck", id));
   selection.tags.forEach(tag => params.append("tag", tag));
   if (selection.size !== 20) params.set("size", String(selection.size));
-  if (selection.shuffle) params.set("shuffle", "1");
+  if (!selection.shuffle) params.set("shuffle", "0");
   return params;
 }
 
