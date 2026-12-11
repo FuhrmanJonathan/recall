@@ -56,7 +56,7 @@ export default function StudyFocus({ selection, decks, tags, loading, error, cou
       <summary className="cursor-pointer text-sm text-gray-600">Session options <span className="ml-1 text-xs text-gray-500">· {selection.size} cards{selection.shuffle ? " · shuffled" : ""}</span></summary>
       <div className="mt-4 flex flex-wrap items-center gap-5 border-t border-gray-100 pt-4">
         <label className="text-sm">Cards per session<select aria-label="Cards per session" value={selection.size} onChange={e => onChange({ ...selection, size: Number(e.target.value) })} className="ml-3 rounded-lg border border-gray-300 bg-white px-3 py-2">{[...new Set([10, 20, 30, 50, 100, selection.size])].sort((a,b) => a-b).map(size => <option key={size} value={size}>{size}</option>)}</select></label>
-        <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={selection.shuffle} onChange={e => onChange({ ...selection, shuffle: e.target.checked })} className="h-4 w-4 accent-blue-700" />Shuffle this session</label>
+        <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={selection.shuffle} onChange={e => onChange({ ...selection, shuffle: e.target.checked })} className="h-4 w-4 accent-blue-700" />Shuffle cards</label>
       </div>
     </details>
   </div>;

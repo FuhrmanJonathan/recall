@@ -174,7 +174,9 @@ function Study() {
   const [quizFormat, setQuizFormat] = useState<"cloze" | "mcq">("cloze");
   const { user } = useAuth();
   const sessionKey = `recall:study:${user?.id}`;
-  const selectionKey = `recall:study-selection:${user?.id}`;
+  // v2: shuffle became the default, so older saved choices (which always stored shuffle off) keep only decks, tags and size.
+  const selectionKey = `recall:study-selection:v2:${user?.id}`;
+  const oldSelectionKey = `recall:study-selection:${user?.id}`;
   const cardRef = useRef<HTMLButtonElement>(null);
   const completedRef = useRef<HTMLHeadingElement>(null);
   const [resumeError, setResumeError] = useState("");
@@ -206,7 +208,10 @@ function Study() {
       setReady(false); setResumeError("");
       setSession(null); setIndex(0); setFlipped(false);
       let remembered = defaultSelection;
-      try { remembered = readSelection(JSON.parse(localStorage.getItem(selectionKey) ?? "null")); } catch { /* Preferences are optional when storage is unavailable. */ }
+      try {
+        const current = localStorage.getItem(selectionKey);
+        remembered = current !== null ? readSelection(JSON.parse(current)) : readSelection({ ...JSON.parse(localStorage.getItem(oldSelectionKey) ?? "{}"), shuffle: true });
+      } catch { /* Preferences are optional when storage is unavailable. */ }
       setSelection(selectionFromUrl(params, remembered));
       const requestedMode = params.get("mode");
       setMode(requestedMode === "practice" || requestedMode === "difficult" ? requestedMode : "due");
@@ -236,7 +241,7 @@ function Study() {
       if (!controller.signal.aborted) setReady(true);
     }
     void initialize(); return () => controller.abort();
-  }, [sessionKey, selectionKey, resumeRevision]);
+  }, [sessionKey, selectionKey, oldSelectionKey, resumeRevision]);
 
   useEffect(() => {
     if (!ready || !session) return;

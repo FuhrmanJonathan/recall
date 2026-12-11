@@ -53,6 +53,18 @@ function Editor({ deckId }: { deckId: string }) {
   const [paletteFor, setPaletteFor] = useState<PaletteTarget>(null);
   const [colorError, setColorError] = useState("");
   const [tagFilter, setTagFilter] = useState("");
+  // Bulk tag editing: pick several cards, then add or remove a tag on all of them.
+  const [selecting, setSelecting] = useState(false);
+  const [picked, setPicked] = useState<Set<number>>(new Set());
+  const [bulkTag, setBulkTag] = useState("");
+  // Chat with AI about the cards. Its changes land as unsaved edits the student reviews.
+  const [aiOpen, setAiOpen] = useState(false);
+  const [aiInput, setAiInput] = useState("");
+  const [aiBusy, setAiBusy] = useState(false);
+  const [aiError, setAiError] = useState("");
+  const [aiLog, setAiLog] = useState<{ role: "student" | "assistant"; text: string }[]>([]);
+  const [aiUndo, setAiUndo] = useState<{ deck: Deck; active: number } | null>(null);
+  const [aiScope, setAiScope] = useState<"deck" | "card" | "picked">("deck");
   const lock = useRef(false);
   const questionRef = useRef<HTMLTextAreaElement>(null);
   const dirty = !!deck && JSON.stringify(deck) !== saved;
@@ -136,19 +148,20 @@ function Editor({ deckId }: { deckId: string }) {
   function addCard() {
     if (!deck || deck.flashcards.length >= 1000) return;
     setDeck({ ...deck, flashcards: [...deck.flashcards, blankCard()] });
+    setPicked(new Set());
     selectCard(deck.flashcards.length); setQuery(""); setFlaggedOnly(false); setTagFilter(""); setPreview(false); setMessage("");
     requestAnimationFrame(() => questionRef.current?.focus());
   }
   function removeCard() {
     if (!deck) return;
-    setRemoved({ card: deck.flashcards[active], index: active });
+    setRemoved({ card: deck.flashcards[active], index: active }); setPicked(new Set());
     setDeck({ ...deck, flashcards: deck.flashcards.filter((_, i) => i !== active) });
     selectCard(Math.max(0, Math.min(active, deck.flashcards.length - 2))); setMessage("");
   }
   function undoRemove() {
     if (!deck || !removed) return;
     const cards = [...deck.flashcards]; cards.splice(removed.index, 0, removed.card);
-    setDeck({ ...deck, flashcards: cards }); selectCard(removed.index); setRemoved(null);
+    setDeck({ ...deck, flashcards: cards }); selectCard(removed.index); setRemoved(null); setPicked(new Set());
   }
   function reset() {
     if (!dirty || window.confirm("Discard all unsaved edits, including added and removed cards?")) {
@@ -217,6 +230,75 @@ function Editor({ deckId }: { deckId: string }) {
   const labelColor = (n: string) => deck.labels.find((l) => l.name === n)?.color || allLabels.find((l) => l.name === n)?.color || defaultColor(n);
   const tagColor = (n: string) => tagColors.get(n) || defaultColor(n);
 
+  const cleanTag = (raw: string) => raw.trim().replace(/^#/, "").toLowerCase().replace(/\s+/g, " ").replace(/,/g, " ").slice(0, 40).trim();
+  function togglePick(index: number) {
+    setPicked((p) => { const next = new Set(p); if (next.has(index)) next.delete(index); else next.add(index); return next; });
+  }
+  function applyBulkTag(action: "add" | "remove") {
+    if (!deck || saving || !picked.size) return;
+    const name = cleanTag(bulkTag);
+    if (!name) { setError("Type a tag name first."); return; }
+    let changed = 0; let full = 0;
+    const flashcards = deck.flashcards.map((c, i) => {
+      if (!picked.has(i)) return c;
+      const has = c.tags.some((t) => t.name === name);
+      if (action === "remove") { if (has) changed++; return has ? { ...c, tags: c.tags.filter((t) => t.name !== name) } : c; }
+      if (has) return c;
+      if (c.tags.length >= 10) { full++; return c; }
+      changed++; return { ...c, tags: [...c.tags, { name, color: tagColor(name) }] };
+    });
+    setDeck({ ...deck, flashcards }); setError("");
+    setMessage(`${action === "add" ? "Added" : "Removed"} #${name} ${action === "add" ? "to" : "from"} ${changed} card${changed === 1 ? "" : "s"}${full ? ` (${full} already had 10 tags)` : ""}. Save to keep it.`);
+  }
+
+  async function askAi(text?: string) {
+    const instruction = (text ?? aiInput).trim();
+    if (!deck || aiBusy || saving || !instruction) return;
+    const focus = aiScope === "card" ? [active] : aiScope === "picked" ? [...picked] : [];
+    setAiBusy(true); setAiError("");
+    setAiLog((log) => [...log, { role: "student", text: instruction }]); setAiInput("");
+    try {
+      const res = await fetch(`/api/decks/${deck.id}/ai-edit`, {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          instruction, focus, history: aiLog.slice(-10),
+          cards: deck.flashcards.slice(0, 400).map((c, ref) => ({ ref, question: c.question.slice(0, 5000), answer: c.answer.slice(0, 5000), tags: c.tags.map((t) => t.name).slice(0, 10) })),
+        }),
+      });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(typeof body.detail === "string" ? body.detail : "The AI could not edit your cards. Please try again.");
+      const edits = new Map<number, { question: string; answer: string; tags: string[] }>((body.edits ?? []).map((e: { ref: number; question: string; answer: string; tags: string[] }) => [e.ref, e]));
+      const deletes = new Set<number>(body.deletes ?? []);
+      const asTags = (names: string[], old: LabelInfo[]) => names.map((n) => old.find((t) => t.name === n) ?? { name: n, color: tagColor(n) });
+      const kept = deck.flashcards.map((c, i) => {
+        const e = edits.get(i);
+        return e ? { ...c, question: e.question, answer: e.answer, tags: asTags(e.tags, c.tags) } : c;
+      }).filter((_, i) => !deletes.has(i));
+      const added: Flashcard[] = (body.new_cards ?? []).map((c: { question: string; answer: string; tags: string[] }) => ({ ...blankCard(), question: c.question, answer: c.answer, tags: asTags(c.tags, []) }));
+      const flashcards = [...kept, ...added].slice(0, 1000);
+      const counts = [edits.size && `${edits.size} edited`, added.length && `${added.length} added`, deletes.size && `${deletes.size} removed`].filter(Boolean).join(", ");
+      if (edits.size || added.length || deletes.size) {
+        setAiUndo({ deck, active });
+        setDeck({ ...deck, flashcards });
+        const firstEdited = [...edits.keys()].filter((i) => !deletes.has(i)).sort((a, b) => a - b)[0];
+        // Jump to the first changed card so the student sees the edit right away.
+        const nextActive = firstEdited !== undefined ? firstEdited - [...deletes].filter((d) => d < firstEdited).length
+          : added.length ? kept.length : Math.min(active, flashcards.length - 1);
+        selectCard(Math.max(0, nextActive)); setPicked(new Set()); setRemoved(null);
+        setMessage(`AI changes: ${counts}. Review them, then save.`);
+      }
+      setAiLog((log) => [...log, { role: "assistant", text: `${body.reply ?? "Done."}${counts ? ` (${counts})` : ""}` }]);
+    } catch (e) {
+      setAiError(e instanceof Error ? e.message : "The AI could not edit your cards.");
+    } finally { setAiBusy(false); }
+  }
+  function undoAi() {
+    if (!aiUndo) return;
+    setDeck(aiUndo.deck); selectCard(aiUndo.active); setAiUndo(null); setPicked(new Set());
+    setAiLog((log) => [...log, { role: "assistant", text: "Undid my last change." }]);
+    setMessage("");
+  }
+
   const recolor = (list: LabelInfo[], name: string, color: string) => list.map((x) => (x.name === name ? { ...x, color } : x));
   function applyColor(d: Deck, kind: "labels" | "tags", name: string, color: string): Deck {
     return kind === "labels"
@@ -281,16 +363,39 @@ function Editor({ deckId }: { deckId: string }) {
     {removed && <div role="status" className="mb-4 flex items-center justify-between gap-3 rounded-xl border border-blue-100 bg-blue-50 p-4 text-sm"><span>Card removed. Save to apply this change; its review history will also be deleted.</span><button disabled={saving} onClick={undoRemove} className="font-semibold text-accent">Undo</button></div>}
     <div className="grid items-start gap-6 lg:grid-cols-[300px_minmax(0,1fr)]">
       <aside className="hidden lg:block min-w-0 rounded-2xl border border-gray-200 bg-white p-5 lg:sticky lg:top-6">
-        <div className="flex items-center justify-between"><h2 className="font-semibold">Your cards</h2><button disabled={saving || deck.flashcards.length >= 1000} onClick={addCard} className="rounded-lg bg-blue-50 px-3 py-2 text-sm font-semibold text-accent">+ Add</button></div>
+        <div className="flex items-center justify-between gap-2"><h2 className="font-semibold">Your cards</h2><div className="flex gap-2"><button disabled={saving || !deck.flashcards.length} aria-pressed={selecting} onClick={() => { setSelecting(!selecting); setPicked(new Set()); }} className={`rounded-lg px-3 py-2 text-sm font-semibold ${selecting ? "bg-accent text-white" : "border border-gray-300 text-gray-700 hover:bg-gray-50"}`}>{selecting ? "Done" : "Select"}</button><button disabled={saving || deck.flashcards.length >= 1000} onClick={addCard} className="rounded-lg bg-blue-50 px-3 py-2 text-sm font-semibold text-accent">+ Add</button></div></div>
+        {selecting && <div className="mt-4 rounded-xl border border-blue-100 bg-blue-50/60 p-3">
+          <div className="flex items-center justify-between text-sm"><span className="font-semibold">{picked.size} selected</span><span className="flex gap-3"><button onClick={() => setPicked(new Set(visible.map((c) => c.index)))} className="font-medium text-accent">Select all shown</button>{picked.size > 0 && <button onClick={() => setPicked(new Set())} className="text-gray-600">Clear</button>}</span></div>
+          <label htmlFor="bulk-tag" className="mt-3 block text-sm font-medium text-gray-700">Tag for selected cards</label>
+          <input id="bulk-tag" list="bulk-tag-options" value={bulkTag} onChange={(e) => setBulkTag(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); applyBulkTag("add"); } }} placeholder="midterm 2" maxLength={41} className="mt-1 w-full rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm" />
+          <datalist id="bulk-tag-options">{deckTags.map((t) => <option key={t} value={t} />)}</datalist>
+          <div className="mt-2 grid grid-cols-2 gap-2"><button disabled={!picked.size || !bulkTag.trim() || saving} onClick={() => applyBulkTag("add")} className="rounded-lg bg-accent px-3 py-2 text-sm font-semibold text-white disabled:opacity-50">Add tag</button><button disabled={!picked.size || !bulkTag.trim() || saving} onClick={() => applyBulkTag("remove")} className="rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm font-medium disabled:opacity-50">Remove tag</button></div>
+        </div>}
         <label htmlFor="card-search" className="sr-only">Search cards</label><input id="card-search" type="search" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Find a card…" className={`${field} mt-4 bg-gray-50`} />
         <label className="my-4 flex items-center gap-2 text-sm text-gray-600"><input type="checkbox" checked={flaggedOnly} onChange={(e) => setFlaggedOnly(e.target.checked)} className="accent-blue-600" />Only cards to check ({flagged})</label>
         {deckTags.length > 0 && <label className="mb-4 block text-sm text-gray-600">Tag
           <select value={activeTag} onChange={(e) => setTagFilter(e.target.value)} className="mt-1 block w-full rounded-lg border border-gray-300 bg-white px-2 py-2 text-sm">
             <option value="">All tags</option>{deckTags.map((t) => <option key={t} value={t}>#{t}</option>)}
           </select></label>}
-        <div className="max-h-40 space-y-1 overflow-y-auto lg:max-h-[560px]">{visible.map((c) => <button key={c.id ?? `new-${c.index}`} disabled={saving} aria-current={active === c.index ? "true" : undefined} onClick={() => selectCard(c.index)} className={`flex w-full items-start gap-3 rounded-xl px-3 py-3 text-left text-base leading-6 ${active === c.index ? "bg-blue-50 text-accent ring-1 ring-inset ring-blue-100" : "text-gray-600 hover:bg-gray-50"}`}><span className="pt-0.5 text-sm tabular-nums opacity-60">{String(c.index + 1).padStart(2, "0")}</span><span className="min-w-0 flex-1"><span className="line-clamp-3 break-words font-medium">{c.question || "Untitled card"}</span>{c.tags.length > 0 && <span className="mt-1 block truncate text-sm opacity-70">{c.tags.map((t) => `#${t.name}`).join(" ")}</span>}{c.needs_review && <span className="mt-1 block text-sm text-amber-800">Needs a check</span>}</span></button>)}{!visible.length && <p className="py-6 text-center text-sm text-gray-500">{deck.flashcards.length ? "No matching cards." : "Your first card starts here."}</p>}</div>
+        <div className="max-h-40 space-y-1 overflow-y-auto lg:max-h-[560px]">{visible.map((c) => <button key={c.id ?? `new-${c.index}`} disabled={saving} aria-current={active === c.index ? "true" : undefined} aria-pressed={selecting ? picked.has(c.index) : undefined} onClick={() => selecting ? togglePick(c.index) : selectCard(c.index)} className={`flex w-full items-start gap-3 rounded-xl px-3 py-3 text-left text-base leading-6 ${selecting ? picked.has(c.index) ? "bg-blue-50 text-ink ring-1 ring-inset ring-blue-200" : "text-gray-600 hover:bg-gray-50" : active === c.index ? "bg-blue-50 text-accent ring-1 ring-inset ring-blue-100" : "text-gray-600 hover:bg-gray-50"}`}>{selecting && <span aria-hidden="true" className={`mt-1 flex h-4 w-4 shrink-0 items-center justify-center rounded border text-[10px] leading-none ${picked.has(c.index) ? "border-accent bg-accent text-white" : "border-gray-400 bg-white"}`}>{picked.has(c.index) ? "✓" : ""}</span>}<span className="pt-0.5 text-sm tabular-nums opacity-60">{String(c.index + 1).padStart(2, "0")}</span><span className="min-w-0 flex-1"><span className="line-clamp-3 break-words font-medium">{c.question || "Untitled card"}</span>{c.tags.length > 0 && <span className="mt-1 block truncate text-sm opacity-70">{c.tags.map((t) => `#${t.name}`).join(" ")}</span>}{c.needs_review && <span className="mt-1 block text-sm text-amber-800">Needs a check</span>}</span></button>)}{!visible.length && <p className="py-6 text-center text-sm text-gray-500">{deck.flashcards.length ? "No matching cards." : "Your first card starts here."}</p>}</div>
       </aside>
       <div className="min-w-0">
+        <Card className="mb-5 overflow-hidden">
+          <button onClick={() => setAiOpen(!aiOpen)} aria-expanded={aiOpen} className="flex w-full items-center justify-between gap-3 px-5 py-4 text-left sm:px-7"><span><span className="block font-semibold">Ask AI to edit your cards</span><span className="block text-sm text-gray-600">Describe a change in your own words. You review it before saving.</span></span><span className="text-sm font-medium text-accent">{aiOpen ? "Hide" : "Open"}</span></button>
+          {aiOpen && <div className="border-t border-gray-100 px-5 py-4 sm:px-7">
+            {aiLog.length > 0 && <div className="mb-4 max-h-64 space-y-2 overflow-y-auto" aria-live="polite">{aiLog.map((m, i) => <p key={i} className={`max-w-[85%] whitespace-pre-wrap rounded-xl px-3 py-2 text-sm ${m.role === "student" ? "ml-auto bg-accent text-white" : "bg-gray-100 text-ink"}`}>{m.text}</p>)}{aiBusy && <p className="max-w-[85%] rounded-xl bg-gray-100 px-3 py-2 text-sm text-gray-500">Working on it…</p>}</div>}
+            {!aiLog.length && <div className="mb-3 flex flex-wrap gap-2">{["Make the answers shorter", "Fix spelling and grammar", "Tag every card by topic", "Split long cards into smaller ones"].map((t) => <button key={t} disabled={aiBusy || saving || !deck.flashcards.length} onClick={() => void askAi(t)} className="rounded-full border border-gray-300 px-3 py-1.5 text-sm text-gray-700 hover:bg-gray-50">{t}</button>)}</div>}
+            <form onSubmit={(e) => { e.preventDefault(); void askAi(); }} className="flex flex-wrap items-center gap-2">
+              <label htmlFor="ai-scope" className="sr-only">Which cards</label>
+              <select id="ai-scope" value={aiScope === "picked" && !picked.size ? "deck" : aiScope} onChange={(e) => setAiScope(e.target.value as typeof aiScope)} disabled={aiBusy} className="rounded-lg border border-gray-300 bg-white px-2 py-2.5 text-sm"><option value="deck">Whole deck</option><option value="card" disabled={!card}>This card ({active + 1})</option><option value="picked" disabled={!picked.size}>Selected cards ({picked.size})</option></select>
+              <label htmlFor="ai-input" className="sr-only">Your request</label>
+              <input id="ai-input" value={aiInput} onChange={(e) => setAiInput(e.target.value)} maxLength={1000} disabled={aiBusy || saving} placeholder={aiLog.length ? "Anything else to change?" : "e.g. Add an example to each answer"} className="min-w-0 flex-1 rounded-lg border border-gray-300 bg-white px-3 py-2.5 text-sm" />
+              <button type="submit" disabled={aiBusy || saving || !aiInput.trim()} className="rounded-lg bg-accent px-4 py-2.5 text-sm font-semibold text-white disabled:opacity-50">{aiBusy ? "Working…" : "Send"}</button>
+            </form>
+            {aiError && <p role="alert" className="mt-2 text-sm text-red-700">{aiError}</p>}
+            {aiUndo && !aiBusy && <button onClick={undoAi} className="mt-2 text-sm font-medium text-accent">Undo last AI change</button>}
+          </div>}
+        </Card>
         <div className="mb-5 flex items-end gap-3 lg:hidden">
           <label className="min-w-0 flex-1 text-sm font-semibold" htmlFor="mobile-card">Choose a card<select id="mobile-card" aria-label="Choose a card" value={active} disabled={saving || !deck.flashcards.length} onChange={(e) => selectCard(Number(e.target.value))} className="mt-2 block w-full rounded-xl border border-gray-300 bg-white px-3 py-3 text-base font-normal">{deck.flashcards.map((card, index) => <option key={card.id ?? `new-${index}`} value={index}>{index + 1}. {card.question || "Untitled card"}</option>)}</select></label>
           <button disabled={saving || deck.flashcards.length >= 1000} onClick={addCard} className={btnSecondary}>+ Add</button>
